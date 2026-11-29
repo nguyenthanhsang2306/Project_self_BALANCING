@@ -53,6 +53,10 @@ void BalanceController_Init(BalanceController_t *c, ICM20602_t *imu, Motor_Syste
     c->yaw_sign = DEFAULT_YAW_SIGN;
     c->yaw_kp = YAW_HOLD_KP_PULSE;
     c->yaw_kd = YAW_HOLD_KD_RATE;
+    c->kp2_thresh_deg = DEFAULT_KP2_THRESH_DEG;
+    c->kp2_mult = DEFAULT_KP2_MULT;
+    c->max_target_deg = MAX_TARGET_ANGLE_DEG;
+    c->max_target_high_v_deg = MAX_TARGET_ANGLE_HIGH_V_DEG;
     c->reason = "STOP";
     c->encoder_enabled = (DEFAULT_ENC_ENABLE != 0 && motor != NULL && motor->enc_ready);
     c->enc_cpr = DEFAULT_ENC_CPR;
@@ -154,10 +158,24 @@ static void position_hold_loop(BalanceController_t *c, float dtp) {
         rebase_position_origin(c);
     }
 
+    /* Giảm trần theta_ref tuyến tính theo tốc độ bánh để chừa dư lực thắng Back-EMF */
+    float max_lo = clampf(c->max_target_deg, 0.5f, 10.0f);
+    float max_hi = clampf(c->max_target_high_v_deg, 0.5f, max_lo);
+    float v_frac = clampf(fabsf(c->v_wheel) / MAX_TARGET_V_REF_MPS, 0.0f, 1.0f);
+    float tref_lim = max_lo - v_frac * (max_lo - max_hi);
+    c->pid_pos.out_min = -tref_lim;
+    c->pid_pos.out_max = tref_lim;
+
     PID_SetTarget(&c->pid_pos, 0.0f);
+    float saved_pos_int = c->pid_pos.integral;
     float th = PID_ComputeWithDerivative(&c->pid_pos, c->x, -c->v, dtp);
-    c->theta_ref = clampf(th, -MAX_TARGET_ANGLE_DEG, MAX_TARGET_ANGLE_DEG);
-    if (fabsf(th) >= MAX_TARGET_ANGLE_DEG) {
+    if (fabsf(tilt_deg) > POS_I_FREEZE_TILT_DEG) {
+        c->pid_pos.integral = saved_pos_int;
+        th = clampf(c->pid_pos.Kp * (-c->x) + c->pid_pos.Ki * c->pid_pos.integral +
+                    c->pid_pos.Kd * (-c->v), -tref_lim, tref_lim);
+    }
+    c->theta_ref = clampf(th, -tref_lim, tref_lim);
+    if (fabsf(th) >= (tref_lim - 1e-4f)) {
         c->sat_flags |= CTRL_SAT_THETA_REF;
     }
 }
@@ -245,8 +263,21 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
     if (c->pid_angle.Ki <= 1e-6f) {
         c->pid_angle.integral = 0.0f;
     }
+    float angle_err = tilt - c->theta_ref_filt;
+    float extra_p = 0.0f;
+    if (c->kp2_thresh_deg > 1e-4f && c->kp2_mult > 1.0f && fabsf(angle_err) > c->kp2_thresh_deg) {
+        float excess = fabsf(angle_err) - c->kp2_thresh_deg;
+        extra_p = (angle_err > 0.0f ? excess : -excess) * c->pid_angle.Kp * (c->kp2_mult - 1.0f);
+    }
     PID_SetTarget(&c->pid_angle, 0.0f);
-    c->output = PID_ComputeWithDerivative(&c->pid_angle, c->theta_ref_filt - tilt, tilt_rate, dt);
+    float raw_pid = PID_ComputeWithDerivative(&c->pid_angle, -angle_err, tilt_rate, dt);
+    if (extra_p != 0.0f) {
+        float unclamped = c->pid_angle.Kp * angle_err + c->pid_angle.Ki * c->pid_angle.integral +
+                          c->pid_angle.Kd * tilt_rate + extra_p;
+        c->output = clampf(unclamped, (float)-effective, (float)effective);
+    } else {
+        c->output = raw_pid;
+    }
 
     if (fabsf(c->output) >= (float)(effective - 1)) {
         c->sat_flags |= CTRL_SAT_ANGLE_OUT;

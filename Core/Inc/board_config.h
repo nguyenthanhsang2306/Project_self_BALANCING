@@ -39,6 +39,8 @@
 #define DEFAULT_KI               0.00f
 #define DEFAULT_KD               6.00f
 #define ANGLE_INTEGRAL_LIMIT    25.0f
+#define DEFAULT_KP2_THRESH_DEG   0.0f   /* 0 = tat KP2 mac dinh; chinh live: KP2 <nguong> <he_so> */
+#define DEFAULT_KP2_MULT         1.0f   /* He so nhan rieng cho phan P vuot nguong (1.0..4.0) */
 
 /* Góc cân bằng cơ học thực nghiệm (bản không dây ESP32-C6: ANG_mean = 5.17°-5.22° -> 5.20 độ) & bộ dấu chuẩn */
 #define DEFAULT_ZERO_DEG         5.20f
@@ -47,14 +49,17 @@
 #define DEFAULT_RIGHT_SIGN      -1
 
 /* ---------------- VÒNG NGOÀI: PID GIỮ VỊ TRÍ KHỐI TÂM x_ref = 0 (50 Hz) ---------------- */
-#define DEFAULT_KP_POS          14.00f
-#define DEFAULT_KI_POS           1.80f
-#define DEFAULT_KD_POS          30.00f
-#define MAX_TARGET_ANGLE_DEG     8.0f
-#define POS_INTEGRAL_LIMIT       3.20f  /* Bù lệch trọng tâm tĩnh tối đa */
-#define THETA_REF_LPF_ALPHA      0.35f
-#define POS_LOOP_DIVIDER         4U     /* Vòng vị trí chạy 50 Hz (~20 ms) */
-#define VEL_FILTER_N            16.0f   /* Bộ lọc đạo hàm vận tốc bậc 1 (N = 16 -> trễ ~62ms) */
+#define DEFAULT_KP_POS               14.00f
+#define DEFAULT_KI_POS                1.80f
+#define DEFAULT_KD_POS               30.00f
+#define MAX_TARGET_ANGLE_DEG          5.0f  /* Tran theta_ref tai |v_wheel| = 0 m/s (chinh live: TLIM) */
+#define MAX_TARGET_ANGLE_HIGH_V_DEG   2.5f  /* Tran theta_ref tai |v_wheel| >= MAX_TARGET_V_REF_MPS */
+#define MAX_TARGET_V_REF_MPS          0.15f /* 15 cm/s: van toc giam tran chong hut luc Back-EMF */
+#define POS_I_FREEZE_TILT_DEG         3.5f  /* Dong bang Ki_pos khi |tilt| > 3.5 deg */
+#define POS_INTEGRAL_LIMIT            3.20f /* Bù lệch trọng tâm tĩnh tối đa */
+#define THETA_REF_LPF_ALPHA           0.50f
+#define POS_LOOP_DIVIDER              4U    /* Vòng vị trí chạy 50 Hz (~20 ms) */
+#define VEL_FILTER_N                 24.0f  /* Bo loc dao ham van toc bac 1 (~42 ms) */
 #define POS_RUNAWAY_M            0.60f  /* Quá 0.60 m: rebase gốc x=0 nhưng GIỮ pid_pos.integral */
 #define COM_HEIGHT_M             0.033f /* Chiều cao khối tâm từ CAD Khung_Frame.step: 32.9 mm */
 

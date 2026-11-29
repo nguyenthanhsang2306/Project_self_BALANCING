@@ -31,12 +31,14 @@ static httpd_handle_t httpServer = nullptr;
 static SemaphoreHandle_t stateMutex = nullptr;
 
 // Line ring buffer from STM32 -> WebSocket clients (protected by stateMutex)
-static const size_t RX_LINE_CAP = 320;
-static const size_t RX_QUEUE_DEPTH = 16;
+static const size_t RX_LINE_CAP = 256;
+static const size_t RX_QUEUE_DEPTH = 64;
+static const uint32_t WS_FLUSH_INTERVAL_MS = 40;
 static char lineQueue[RX_QUEUE_DEPTH][RX_LINE_CAP];
 static size_t qHead = 0;
 static size_t qTail = 0;
 static bool broadcastPending = false;
+static uint32_t lastWsFlushMs = 0;
 static uint32_t txCmdCount = 0;
 static uint32_t rxLineCount = 0;
 
@@ -125,7 +127,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
       <button class="btn green" onclick="sendCmd('ARM')">ARM (Cân bằng)</button>
       <button class="btn amber" onclick="sendCmd('C')">Calib (C)</button>
       <button class="btn purple" onclick="sendCmd('SETZERO')">SetZero</button>
-      <button class="btn blue" id="btnLogToggle" onclick="toggleStream()">LOG: ON</button>
+      <button class="btn blue" id="btnLogToggle" onclick="toggleStream()">LOG: 5Hz</button>
     </div>
     <div class="badges">
       <span id="wsBadge" class="badge warn">WS: Đang kết nối...</span>
@@ -240,16 +242,17 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
       </div>
     </div>
     <textarea id="logBox" readonly placeholder="Đang chờ dữ liệu từ STM32..."></textarea>
-    <p class="hint">Lưu đủ tối đa 2500 dòng trong RAM (chỉ vẽ 200 dòng cuối để tránh lag điện thoại). Bấm <b>Tải .txt</b> hoặc <b>Copy</b> để xuất toàn bộ log.</p>
+    <p class="hint">Lưu tối đa 6000 dòng trong RAM (60s @ 100Hz; chỉ vẽ 200 dòng cuối để tránh lag). Bấm <b>LOG: 5Hz/50Hz/100Hz</b> để đổi tốc độ, <b>Tải .txt</b> hoặc <b>Copy</b> để xuất log.</p>
   </div>
 </div>
 
 <script>
   let ws = null;
   let reconnectTimer = null;
-  let streamOn = true;
+  let logMode = 1; // 0=OFF, 1=5Hz (LOG 1), 2=50Hz (LOG 2), 3=100Hz (LOG 3)
   let logPaused = false;
-  const MAX_LOG_LINES = 2500;
+  let lastFastStatMs = 0;
+  const MAX_LOG_LINES = 6000;
   const DISPLAY_LOG_LINES = 200;
   const LOG_RENDER_MS = 250;
   const logLines = [];
@@ -299,8 +302,32 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
     return out;
   }
 
+  const LOG_LABELS = ["LOG: OFF", "LOG: 5Hz", "LOG: 50Hz", "LOG: 100Hz"];
+  function updateLogBtn() {
+    document.getElementById("btnLogToggle").innerText = LOG_LABELS[logMode] || "LOG: 5Hz";
+  }
+
   function handleLine(line) {
     appendLog("←", line);
+    if (line.startsWith("F,")) {
+      const now = Date.now();
+      if (now - lastFastStatMs < 100) return;
+      const p = line.split(",");
+      if (p.length >= 9) {
+        lastFastStatMs = now;
+        document.getElementById("sN").innerText = p[1];
+        document.getElementById("sAng").innerText = p[2];
+        document.getElementById("sRate").innerText = p[3];
+        document.getElementById("sPwm").innerText = p[4] + " / " + p[5];
+        document.getElementById("sXV").innerText = p[6] + " / " + p[7];
+        document.getElementById("sTurn").innerText = "TREF " + p[8] + "°";
+      }
+      return;
+    }
+    if (line === "LOG OFF") { logMode = 0; updateLogBtn(); return; }
+    if (line === "LOG ON") { logMode = 1; updateLogBtn(); return; }
+    if (line === "LOG FAST 50HZ") { logMode = 2; updateLogBtn(); return; }
+    if (line === "LOG FAST 100HZ") { logMode = 3; updateLogBtn(); return; }
     if (line.startsWith("MODE=")) {
       const f = parseFields(line);
       const mode = f.MODE || "--";
@@ -404,9 +431,9 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   }
 
   function toggleStream() {
-    streamOn = !streamOn;
-    document.getElementById("btnLogToggle").innerText = streamOn ? "LOG: ON" : "LOG: OFF";
-    sendCmd(streamOn ? "LOG 1" : "LOG 0");
+    logMode = (logMode + 1) % 4;
+    updateLogBtn();
+    sendCmd("LOG " + logMode);
   }
   function togglePause() {
     logPaused = !logPaused;
@@ -465,7 +492,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
       b.innerText = "WS: ĐÃ KẾT NỐI";
       b.className = "badge ok";
       setTimeout(() => sendCmd("STATUS"), 120);
-      setTimeout(() => sendCmd(streamOn ? "LOG 1" : "LOG 0"), 260);
+      setTimeout(() => sendCmd("LOG " + logMode), 260);
     };
     ws.onclose = () => {
       const b = document.getElementById("wsBadge");
@@ -558,7 +585,7 @@ static void sendStm32Line(const char *rawCmd) {
 
 static void wsBroadcastWork(void *arg) {
   (void)arg;
-  static char batch[2048];
+  static char batch[4096];
   size_t pos = 0;
   bool hasMore = false;
 
@@ -574,6 +601,7 @@ static void wsBroadcastWork(void *arg) {
     }
     hasMore = (qTail != qHead);
     broadcastPending = false;
+    lastWsFlushMs = millis();
     xSemaphoreGive(stateMutex);
   } else {
     return;
@@ -619,9 +647,29 @@ static void wsBroadcastWork(void *arg) {
   }
 }
 
+static void scheduleWsBroadcast() {
+  if (httpServer == nullptr) return;
+  bool needSchedule = false;
+  if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+    if (qHead != qTail && !broadcastPending) {
+      broadcastPending = true;
+      needSchedule = true;
+    }
+    xSemaphoreGive(stateMutex);
+  }
+  if (needSchedule) {
+    if (httpd_queue_work(httpServer, wsBroadcastWork, nullptr) != ESP_OK) {
+      if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        broadcastPending = false;
+        xSemaphoreGive(stateMutex);
+      }
+    }
+  }
+}
+
 static void pushRxLine(const char *line) {
   if (!line || line[0] == '\0') return;
-  bool needSchedule = false;
+  bool flushNow = (strncmp(line, "F,", 2) != 0);
   if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
     size_t next = (qHead + 1) % RX_QUEUE_DEPTH;
     if (next == qTail) {
@@ -632,20 +680,15 @@ static void pushRxLine(const char *line) {
     qHead = next;
     rxLineCount++;
 
-    if (!broadcastPending && httpServer != nullptr) {
-      broadcastPending = true;
-      needSchedule = true;
+    size_t queued = (qHead >= qTail) ? (qHead - qTail) : (RX_QUEUE_DEPTH - qTail + qHead);
+    if (queued >= 8 || (millis() - lastWsFlushMs) >= WS_FLUSH_INTERVAL_MS) {
+      flushNow = true;
     }
     xSemaphoreGive(stateMutex);
   }
 
-  if (needSchedule && httpServer != nullptr) {
-    if (httpd_queue_work(httpServer, wsBroadcastWork, nullptr) != ESP_OK) {
-      if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-        broadcastPending = false;
-        xSemaphoreGive(stateMutex);
-      }
-    }
+  if (flushNow) {
+    scheduleWsBroadcast();
   }
 }
 
@@ -747,7 +790,9 @@ void setup() {
 
   // Khoi tao UART1 tren RX=17, TX=18 va dong bo phan cung TX ra ca GPIO16
   esp_log_level_set("*", ESP_LOG_NONE);
+  stm32Serial.setRxBufferSize(2048);
   stm32Serial.begin(115200, SERIAL_8N1, RX_PIN, TX_PIN);
+  lastWsFlushMs = millis();
   esp_rom_gpio_pad_select_gpio(RX_PIN);
   gpio_input_enable(static_cast<gpio_num_t>(RX_PIN));
   gpio_pullup_en(static_cast<gpio_num_t>(RX_PIN));
@@ -779,5 +824,8 @@ void loop() {
       uartLineLen = 0;
     }
   }
+  if ((millis() - lastWsFlushMs) >= WS_FLUSH_INTERVAL_MS) {
+    scheduleWsBroadcast();
+  }
   delay(2);
-}
+}

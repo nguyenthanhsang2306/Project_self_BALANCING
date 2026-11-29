@@ -25,6 +25,10 @@ typedef struct {
     PID_t pid_pos;              /* Vòng ngoài (50 Hz): PID giữ vị trí khối tâm tại x = 0 (độ/m) */
     float nominal_balance_angle, output, turn_output;
     float yaw_kp, yaw_kd;       /* Hệ số PD khóa hướng Yaw có thể chỉnh live */
+    float kp2_thresh_deg;       /* Ngưỡng sai số góc bật Kp vùng 2 (0 = tắt) [độ] */
+    float kp2_mult;             /* Hệ số nhân riêng phần P vượt ngưỡng (1.0..4.0) */
+    float max_target_deg;       /* Trần theta_ref tại |v_wheel| = 0 m/s [độ] */
+    float max_target_high_v_deg;/* Trần theta_ref tại |v_wheel| >= 15 cm/s [độ] */
     int8_t control_sign, yaw_sign;
     bool armed;
     bool fall_waiting;

@@ -200,6 +200,9 @@ static void test_motor_and_controller(void) {
     ICM20602_t s={.ready=true,.last_read_fresh=true,.last_sample_ms=tick,.pitch_kalman=DEFAULT_ZERO_DEG,.error="OK"};
     BalanceController_t c; BalanceController_Init(&c,&s,&m);
     assert(c.control_sign==DEFAULT_CONTROL_SIGN && c.yaw_sign==DEFAULT_YAW_SIGN);
+    assert(c.kp2_thresh_deg==0.0f && fabsf(c.kp2_mult-1.0f)<1e-6f);
+    assert(fabsf(c.max_target_deg-5.0f)<1e-6f && fabsf(c.max_target_high_v_deg-2.5f)<1e-6f);
+    assert(fabsf(VEL_FILTER_N-24.0f)<1e-6f && fabsf(THETA_REF_LPF_ALPHA-0.50f)<1e-6f);
     c.control_sign=1;
     c.pid_angle.Kp=0; assert(!BalanceController_Arm(&c));
     c.pid_angle.Kp=10; c.pid_angle.Ki=0; c.pid_angle.Kd=0;
@@ -208,6 +211,15 @@ static void test_motor_and_controller(void) {
     s.pitch_kalman=DEFAULT_ZERO_DEG-5.0f;
     assert(BalanceController_Update(&c,.005f)); assert(fabsf(c.output-50.0f)<0.1f);
     assert(c.pid_angle.integral==0.0f); /* Ki==0 short-circuits integral */
+
+    /* Dual-zone Kp: smooth hinge at 2.0 deg, mult=2.0 (P-only) */
+    c.kp2_thresh_deg=2.0f; c.kp2_mult=2.0f;
+    s.pitch_kalman=DEFAULT_ZERO_DEG-1.5f; assert(BalanceController_Update(&c,.005f)); assert(fabsf(c.output-15.0f)<0.1f);
+    s.pitch_kalman=DEFAULT_ZERO_DEG-2.0f; assert(BalanceController_Update(&c,.005f)); assert(fabsf(c.output-20.0f)<0.1f);
+    s.pitch_kalman=DEFAULT_ZERO_DEG-5.0f; assert(BalanceController_Update(&c,.005f)); assert(fabsf(c.output-80.0f)<0.1f);
+    s.pitch_kalman=DEFAULT_ZERO_DEG+5.0f; assert(BalanceController_Update(&c,.005f)); assert(fabsf(c.output+80.0f)<0.1f);
+    c.kp2_thresh_deg=0.0f; c.kp2_mult=1.0f;
+    s.pitch_kalman=DEFAULT_ZERO_DEG-5.0f; assert(BalanceController_Update(&c,.005f)); assert(fabsf(c.output-50.0f)<0.1f);
 
     /* Fall >35 deg -> FALL_WAIT pulls STBY=LOW, <=15 deg -> resumes STBY=HIGH */
     s.pitch_kalman=DEFAULT_ZERO_DEG+40.0f; assert(BalanceController_Update(&c,.005f));
@@ -242,6 +254,31 @@ static void test_motor_and_controller(void) {
     assert(c.encoder_enabled && m.enc_left_total==0 && m.enc_right_total==0 && c.x==0.0f);
     assert(fabsf(c.pid_pos.integral - saved_pos_int) < 1e-4f);
     assert(fabsf(c.theta_ref - saved_tref) < 1e-4f);
+
+    /* Velocity-derated theta_ref limit: 5.0 deg at v_wheel=0 -> 2.5 deg at |v_wheel|>=0.15 m/s */
+    BalanceController_SetPositionLoop(&c, false); BalanceController_SetPositionLoop(&c, true);
+    s.pitch_kalman=DEFAULT_ZERO_DEG;
+    mock_tim2.CNT+=3800; mock_tim3.CNT+=3800; Motor_ReadEncoders(&m);
+    for(int k=0;k<120;k++) { tick+=5; s.last_sample_ms=tick; assert(BalanceController_Update(&c,.005f)); }
+    assert(fabsf(fabsf(c.theta_ref)-5.0f)<0.05f && (c.sat_flags & CTRL_SAT_THETA_REF));
+    BalanceController_SetPositionLoop(&c, false); BalanceController_SetPositionLoop(&c, true);
+    for(int k=0;k<16;k++) {
+        tick+=5; s.last_sample_ms=tick;
+        mock_tim2.CNT+=25; mock_tim3.CNT+=25; Motor_ReadEncoders(&m);
+        assert(BalanceController_Update(&c,.005f));
+    }
+    assert(fabsf(fabsf(c.theta_ref)-2.5f)<0.05f && (c.sat_flags & CTRL_SAT_THETA_REF));
+
+    /* Ki_pos freeze when |tilt| > POS_I_FREEZE_TILT_DEG (3.5 deg), resumes when <= 3.5 deg */
+    BalanceController_SetPositionLoop(&c, false); BalanceController_SetPositionLoop(&c, true);
+    mock_tim2.CNT+=500; mock_tim3.CNT+=500; Motor_ReadEncoders(&m);
+    c.pid_pos.integral=1.0f;
+    s.pitch_kalman=DEFAULT_ZERO_DEG-5.0f;
+    for(int k=0;k<80;k++) { tick+=5; s.last_sample_ms=tick; assert(BalanceController_Update(&c,.005f)); }
+    assert(fabsf(c.pid_pos.integral-1.0f)<1e-6f);
+    s.pitch_kalman=DEFAULT_ZERO_DEG-1.0f;
+    for(int k=0;k<8;k++) { tick+=5; s.last_sample_ms=tick; assert(BalanceController_Update(&c,.005f)); }
+    assert(c.pid_pos.integral<0.999f);
 
     tick+=IMU_MAX_AGE_MS+5U; /* > IMU_MAX_AGE_MS */
     assert(!BalanceController_Update(&c,.005f)); assert(!m.enabled);
@@ -280,6 +317,36 @@ static void test_app(void) {
     for(int j=0;j<50;j++) step();
     assert(output_size>quiet_size);
     send("LOG 0\r");
+
+    send("LOG 2\r");
+    assert(strstr(serial_output,"LOG FAST 50HZ")!=NULL);
+    assert(strstr(serial_output,"#F,N,ANG,RATE,A,B,X,V,TREF")!=NULL);
+    size_t fast50_start=output_size;
+    for(int j=0;j<20;j++) step();
+    int f50=0;
+    for(size_t k=fast50_start;k+1<output_size;k++) {
+        if((k==fast50_start || serial_output[k-1]=='\n') && serial_output[k]=='F' && serial_output[k+1]==',') f50++;
+    }
+    assert(f50==5);
+
+    send("LOG 3\r");
+    assert(strstr(serial_output,"LOG FAST 100HZ")!=NULL);
+    size_t fast100_start=output_size;
+    for(int j=0;j<20;j++) step();
+    int f100=0;
+    for(size_t k=fast100_start;k+1<output_size;k++) {
+        if((k==fast100_start || serial_output[k-1]=='\n') && serial_output[k]=='F' && serial_output[k+1]==',') f100++;
+    }
+    assert(f100==10);
+
+    size_t err_start=output_size;
+    send("LOG 4\r");
+    assert(strstr(serial_output+err_start,"ERR")!=NULL);
+
+    send("LOG 0\r");
+    quiet_size=output_size;
+    for(int j=0;j<20;j++) step();
+    assert(output_size==quiet_size);
     send("PID 0 0 0\r");
     send("ARM\r"); assert(!controller.armed);
     send("PID nan 0 0\r"); assert(controller.pid_angle.Kp==0);
@@ -287,6 +354,21 @@ static void test_app(void) {
     send("STATUS\r");
     assert(strstr(serial_output,"PID=10.0000,0.0001,0.0050"));
     send("?\r"); assert(strstr(serial_output,"PID_PANEL PROTO=3 FW=Project_self_tuning-v4.0"));
+
+    /* Live KP2 and MAXT commands + validation */
+    send("KP2 2 2\r");
+    assert(fabsf(controller.kp2_thresh_deg-2.0f)<0.01f && fabsf(controller.kp2_mult-2.0f)<0.01f);
+    assert(strstr(serial_output,"CTRL KP2=2.00,2.00")!=NULL);
+    send("KP2 0\r");
+    assert(controller.kp2_thresh_deg==0.0f && fabsf(controller.kp2_mult-1.0f)<0.01f);
+    err_start=output_size; send("KP2 0.2 2\r"); assert(strstr(serial_output+err_start,"ERR")!=NULL);
+    err_start=output_size; send("KP2 2 5\r"); assert(strstr(serial_output+err_start,"ERR")!=NULL);
+    send("TLIM 4.5 2.0\r");
+    assert(fabsf(controller.max_target_deg-4.5f)<0.01f && fabsf(controller.max_target_high_v_deg-2.0f)<0.01f);
+    assert(strstr(serial_output,"TLIM=4.50,2.00")!=NULL);
+    send("TLIM 4.0\r");
+    assert(fabsf(controller.max_target_deg-4.0f)<0.01f && fabsf(controller.max_target_high_v_deg-4.0f)<0.01f);
+    err_start=output_size; send("TLIM 4.0 5.0\r"); assert(strstr(serial_output+err_start,"ERR")!=NULL);
 
     /* Live PPID, YPID, RAMP, ZERO, SETZERO, and sign commands while stopped */
     send("PPID 3.0 0.4 4.0\r");

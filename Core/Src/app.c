@@ -25,7 +25,8 @@ static uint32_t last_cycles,last_log,manual_started,last_imu_recover_ms;
 static char command[80];
 static unsigned command_length;
 static bool discard_line;
-static bool telemetry_enabled; /* Quiet on boot; STATUS is always available. */
+static uint8_t telemetry_mode; /* 0=OFF, 1=5Hz full, 2=50Hz compact, 3=100Hz compact. */
+static uint8_t fast_log_div;
 #define PROTOCOL_GREETING "PID_PANEL PROTO=3 FW=Project_self_tuning-v4.0\r\n"
 typedef enum { STOPPED,MANUAL,BALANCING,FAULT } Mode;
 static Mode mode;
@@ -179,7 +180,25 @@ static void status(bool settings) {
                  motor_sys.enc_left_sign,motor_sys.enc_right_sign,(unsigned)controller.encoder_enabled,
                  imu.address>>1,imu.whoami);
         say(text);
+        char k2t[16],k2m[16],mt0[16],mt1[16];
+        number(k2t,sizeof(k2t),controller.kp2_thresh_deg);
+        number(k2m,sizeof(k2m),controller.kp2_mult);
+        number(mt0,sizeof(mt0),controller.max_target_deg);
+        number(mt1,sizeof(mt1),controller.max_target_high_v_deg);
+        snprintf(text,sizeof(text),"CTRL KP2=%s,%s TLIM=%s,%s\r\n",k2t,k2m,mt0,mt1);
+        say(text);
     }
+}
+static void fast_status(void) {
+    char text[128],a[16],r[16],xs[16],vs[16],tr[16];
+    number(a,sizeof(a),imu.pitch_kalman);
+    number(r,sizeof(r),imu.gyro_rate_pitch);
+    number(xs,sizeof(xs),controller.x*100.0f);
+    number(vs,sizeof(vs),controller.v*100.0f);
+    number(tr,sizeof(tr),controller.theta_ref);
+    snprintf(text,sizeof(text),"F,%lu,%s,%s,%d,%d,%s,%s,%s\r\n",
+             (unsigned long)imu.sample_count,a,r,motor_sys.left,motor_sys.right,xs,vs,tr);
+    say(text);
 }
 /* Read-only snapshot. Register values are not a measurement of the pin waveform. */
 static void diagnostics(void) {
@@ -238,8 +257,8 @@ static void execute(char *line) {
     if(count==1 && !strcmp(token[0],"?")) {
         say(PROTOCOL_GREETING);
         say("X stop. C calib. STATUS report. DIAG PWM. ARM balance. SETZERO capture tilt.\r\n");
-        say("M a b: motor test -999..999 (2s). LOG 0/1: quiet/stream 200ms.\r\n");
-        say("Live: PID kp ki kd; PPID kp ki kd; YPID kp kd; ZERO deg; LIMIT; DEAD; RAMP; ENC 0/1; CPR n.\r\n");
+        say("M a b: motor test -999..999 (2s). LOG 0/1/2/3: quiet/5Hz/50Hz/100Hz.\r\n");
+        say("Live: PID kp ki kd; KP2 thr mult; PPID kp ki kd; TLIM d0 [d15]; YPID kp kd; ZERO deg; LIMIT; DEAD; RAMP; ENC 0/1; CPR n.\r\n");
         say("Stopped: DIR a b; SIGN +1/-1; EDIR a b; YSIGN +1/-1; AXIS 0(X)/1(Y).\r\n");
         say("Settings RAM only: copy chosen values into board_config.h.\r\n"); return;
     }
@@ -276,9 +295,16 @@ static void execute(char *line) {
     for(unsigned j=1;j<count;j++) if(!parse_value(token[j],&v[j-1])) {
         say("ERR numeric arguments required\r\n"); return;
     }
-    if(!strcmp(token[0],"LOG") && count==2 && integer_in(v[0],0,1)) {
-        telemetry_enabled=(v[0]!=0);
-        say(telemetry_enabled?"LOG ON\r\n":"LOG OFF\r\n"); return;
+    if(!strcmp(token[0],"LOG") && count==2 && integer_in(v[0],0,3)) {
+        telemetry_mode=(uint8_t)v[0];
+        fast_log_div=0;
+        if(telemetry_mode==0U) say("LOG OFF\r\n");
+        else if(telemetry_mode==1U) say("LOG ON\r\n");
+        else {
+            say(telemetry_mode==2U?"LOG FAST 50HZ\r\n":"LOG FAST 100HZ\r\n");
+            say("#F,N,ANG,RATE,A,B,X,V,TREF\r\n");
+        }
+        return;
     }
     if(!strcmp(token[0],"M") && count==3) {
         if(!integer_in(v[0],-MANUAL_MAX_PWM,MANUAL_MAX_PWM) ||
@@ -335,6 +361,19 @@ static void execute(char *line) {
     } else if(!strcmp(token[0],"CPR") && count==2 && v[0]>=10.0f && v[0]<=100000.0f) {
         controller.enc_cpr=v[0];
         BalanceController_SetPositionLoop(&controller, controller.encoder_enabled); ok=true;
+    } else if(!strcmp(token[0],"KP2") &&
+              ((count==2 && v[0]==0.0f) ||
+               (count==3 && ((v[0]==0.0f && v[1]>=1.0f && v[1]<=4.0f) ||
+                             (v[0]>=0.5f && v[0]<=10.0f && v[1]>=1.0f && v[1]<=4.0f))))) {
+        if(v[0]==0.0f) { controller.kp2_thresh_deg=0.0f; controller.kp2_mult=1.0f; }
+        else { controller.kp2_thresh_deg=v[0]; controller.kp2_mult=v[1]; }
+        ok=true;
+    } else if(!strcmp(token[0],"TLIM") &&
+              ((count==2 && v[0]>=0.5f && v[0]<=10.0f) ||
+               (count==3 && v[0]>=0.5f && v[0]<=10.0f && v[1]>=0.5f && v[1]<=v[0]))) {
+        controller.max_target_deg=v[0];
+        controller.max_target_high_v_deg=(count==3)?v[1]:v[0];
+        ok=true;
     }
     __set_PRIMASK(key);
     if(ok) status(true); else say("ERR command/range. Send ?\r\n");
@@ -357,10 +396,10 @@ void App_Init(I2C_HandleTypeDef *i2c,UART_HandleTypeDef *uart,TIM_HandleTypeDef 
     if(!motor_ok) say("PWM CONFIG ERROR: expected TIM1 CH1+CH2 PSC=7 ARR=999, clock=80MHz\r\n");
     if(motor_sys.enc_ready) say("ENCODER READY: Left=TIM2(PA0/PA1), Right=TIM3(PA6/PA7)\r\n");
     else say("ENCODER DISABLED: running angle-only mode\r\n");
-    telemetry_enabled=false;
+    telemetry_mode=0; fast_log_div=0;
     calibrate(); status(true);
     say(PROTOCOL_GREETING); /* A host connecting during calibration can identify us. */
-    say("QUIET MODE. STATUS reads once; LOG 1 starts streaming.\r\n");
+    say("QUIET MODE. STATUS reads once; LOG 1/2/3 starts streaming.\r\n");
 }
 
 void App_Run(void) {
@@ -413,6 +452,13 @@ void App_Run(void) {
                     if(mode==BALANCING && !BalanceController_Update(&controller,dt)) {
                         halt(controller.reason,false);
                     }
+                    if(telemetry_mode>=2U) {
+                        uint8_t period=(telemetry_mode==3U)?2U:4U;
+                        if(++fast_log_div>=period) {
+                            fast_log_div=0;
+                            fast_status();
+                        }
+                    }
                 }
             }
         }
@@ -448,7 +494,7 @@ void App_Run(void) {
             else { discard_line=true; halt("COMMAND_TOO_LONG",true); say("ERR command too long; stopped\r\n"); }
         }
     }
-    if(telemetry_enabled && HAL_GetTick()-last_log>=200U) { last_log=HAL_GetTick(); status(false); }
+    if(telemetry_mode==1U && HAL_GetTick()-last_log>=200U) { last_log=HAL_GetTick(); status(false); }
     static uint32_t b1_low_ms = 0;
     if(HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) == GPIO_PIN_RESET) {
         if(b1_low_ms == 0) b1_low_ms = HAL_GetTick();
