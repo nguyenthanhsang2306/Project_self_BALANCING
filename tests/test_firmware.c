@@ -232,6 +232,17 @@ static void test_motor_and_controller(void) {
     for(int k=0;k<4;k++) { tick+=5; s.last_sample_ms=tick; assert(BalanceController_Update(&c,.005f)); }
     assert(fabsf(c.pid_pos.integral) > 2.5f && fabsf(c.pid_pos.integral) <= POS_INTEGRAL_LIMIT); /* preserved on runaway rebase */
 
+    /* Re-sending ENC 1 while actively balancing must rebase origin WITHOUT wiping pid_pos.integral or theta_ref */
+    mock_tim2.CNT+=500; mock_tim3.CNT+=500;
+    Motor_ReadEncoders(&m);
+    assert(m.enc_left_total!=0 && m.enc_right_total!=0);
+    float saved_pos_int = c.pid_pos.integral;
+    float saved_tref = c.theta_ref;
+    BalanceController_SetPositionLoop(&c, true);
+    assert(c.encoder_enabled && m.enc_left_total==0 && m.enc_right_total==0 && c.x==0.0f);
+    assert(fabsf(c.pid_pos.integral - saved_pos_int) < 1e-4f);
+    assert(fabsf(c.theta_ref - saved_tref) < 1e-4f);
+
     tick+=IMU_MAX_AGE_MS+5U; /* > IMU_MAX_AGE_MS */
     assert(!BalanceController_Update(&c,.005f)); assert(!m.enabled);
     PID_t p; PID_Init(&p,100,1,0,-300,300,100);
@@ -245,6 +256,7 @@ static void test_app(void) {
     App_AttachAuxUart(&aux_uart);
     App_Init(&bus,&uart,&timer,&enc_l_tim,&enc_r_tim); step();
     assert(imu.ready && !motor_sys.enabled); /* stays OFF after calibration */
+    assert(fabsf(controller.pid_angle.Kp-115.0f)<0.01f && fabsf(controller.pid_angle.Ki)<0.01f && fabsf(controller.pid_angle.Kd-6.0f)<0.01f);
     assert(aux_output_size > 0 && strstr(aux_serial_output,"LPUART1 READY"));
     send_aux("PID 80 0 4.5\r");
     assert(fabsf(controller.pid_angle.Kp-80.0f)<0.01f && fabsf(controller.pid_angle.Kd-4.5f)<0.01f);
@@ -258,9 +270,9 @@ static void test_app(void) {
     assert(output_size==quiet_size);
     send("STATUS\r"); assert(output_size>quiet_size);
     assert(strstr(serial_output,"WHO=0x12"));
-    assert(strstr(serial_output,"ZERO=6.4000"));
-    assert(strstr(serial_output,"DEAD=125 RAMP=68"));
-    assert(strstr(serial_output,"PPID=13.0000,1.0000,30.0000"));
+    assert(strstr(serial_output,"ZERO=5.2000"));
+    assert(strstr(serial_output,"DEAD=125 RAMP=80"));
+    assert(strstr(serial_output,"PPID=14.0000,1.8000,30.0000"));
     assert(strstr(serial_output,"YPID=0.2500,0.7000"));
     assert(strstr(serial_output,"YSIGN=-1"));
     send("LOG 1\r");

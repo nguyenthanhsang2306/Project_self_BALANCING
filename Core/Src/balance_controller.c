@@ -105,8 +105,15 @@ bool BalanceController_Arm(BalanceController_t *c) {
 }
 
 void BalanceController_SetPositionLoop(BalanceController_t *c, bool enable) {
+    bool next_enable = enable && c->motor->enc_ready;
+    if (c->armed && !c->fall_waiting && next_enable && c->encoder_enabled) {
+        /* Đang cân bằng mà gửi lại ENC 1 / CPR: rebase gốc x=0 nhưng GIỮ pid_pos.integral
+         * để không gây cú sốc TREF -> 0 làm xe ngã đột ngột. */
+        rebase_position_origin(c);
+        return;
+    }
     reset_position(c);
-    c->encoder_enabled = enable && c->motor->enc_ready;
+    c->encoder_enabled = next_enable;
 }
 
 /* Vòng ngoài giữ vị trí khối tâm (x_ref = 0, chạy ~50 Hz với tổng dt thực tế dtp) */

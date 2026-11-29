@@ -32,7 +32,7 @@
 #define ABSOLUTE_PWM_LIMIT     999
 #define MANUAL_MAX_PWM         999
 #define DEFAULT_DEADBAND       125      /* Chỉnh live bằng lệnh DEAD (0..250) */
-#define MOTOR_DEADBAND_RAMP     68      /* Chỉnh live bằng lệnh RAMP (1..100) */
+#define MOTOR_DEADBAND_RAMP     80      /* Chỉnh live bằng lệnh RAMP (1..100) */
 
 /* ---------------- VÒNG TRONG: PD CÂN BẰNG GÓC THUẦN (200 Hz, VM = 6.0V) ---------------- */
 #define DEFAULT_KP             115.00f
@@ -40,15 +40,15 @@
 #define DEFAULT_KD               6.00f
 #define ANGLE_INTEGRAL_LIMIT    25.0f
 
-/* Góc cân bằng cơ học thực nghiệm (E5V không dây: 6.40 độ) & bộ dấu chuẩn */
-#define DEFAULT_ZERO_DEG         6.40f
+/* Góc cân bằng cơ học thực nghiệm (bản không dây ESP32-C6: ANG_mean = 5.17°-5.22° -> 5.20 độ) & bộ dấu chuẩn */
+#define DEFAULT_ZERO_DEG         5.20f
 #define DEFAULT_CONTROL_SIGN    -1
 #define DEFAULT_LEFT_SIGN       -1
 #define DEFAULT_RIGHT_SIGN      -1
 
 /* ---------------- VÒNG NGOÀI: PID GIỮ VỊ TRÍ KHỐI TÂM x_ref = 0 (50 Hz) ---------------- */
-#define DEFAULT_KP_POS          13.00f
-#define DEFAULT_KI_POS           1.00f
+#define DEFAULT_KP_POS          14.00f
+#define DEFAULT_KI_POS           1.80f
 #define DEFAULT_KD_POS          30.00f
 #define MAX_TARGET_ANGLE_DEG     8.0f
 #define POS_INTEGRAL_LIMIT       3.20f  /* Bù lệch trọng tâm tĩnh tối đa */

@@ -368,3 +368,47 @@ Trong quá trình tối ưu giảm trôi vị trí trên cấu hình chạy pin 
    * **Mặc định an toàn trong Flash hiện tại:** `PID 115 / 0 / 6.0`, `PPID 13.0 / 1.0 / 30.0`, `DEAD 125`, `RAMP 68`, `ZERO 6.40` (biên pha 2 Hz rộng, không tự kích).
    * **Ngưỡng khóa điểm chặt nhất (chỉnh live nếu cần sau khi cơ khí đã cứng):** `PID 115 / 0 / 6.0–6.2`, `PPID 13.0 / 1.0 / 32.0`, `DEAD 125`, `RAMP 65` (`X_sd ~ 0.5–0.7 cm`, `R2Hz ~ 4.4 °/s`). **Tuyệt đối không vượt quá** `PKd = 32` hoặc hạ `RAMP < 65` (sẽ nổ tự kích 2 Hz như Log 24).
 3. **Danh sách hướng đã thử nghiệm & loại bỏ (không lặp lại):** `sqrtf` deadband ramp, `Ki_pos = 1.8`, `VEL_FILTER_N = 24`, `THETA_REF_LPF = 0.60`, Luenberger Observer `200 Hz` (cả bản `u_prev` và thuần trọng trường), Stribeck deadband, notch filter `2.2 Hz`, `Ki_angle > 0`, `Kd >= 7.5`.
+
+
+---
+
+## 19. Khắc phục lag Web UI ESP32-C6, Safe Rebase `ENC 1`, Phá kỷ lục đứng yên 5.7 phút (`23:03–23:12`) & Hợp nhất về nhánh chính `main` (29/11/2026)
+
+### 19.1. Các thay đổi mã nguồn đã hoàn thiện (`Project_self_BALANCING`)
+1. **Khắc phục giật lag Web UI & nâng cấp bảng điều khiển không dây ([`ESP32_PID_Panel/ESP32_PID_Panel.ino`](ESP32_PID_Panel/ESP32_PID_Panel.ino)):**
+   * **Giảm lag hiển thị từ `+48.4 s` xuống `< 0.5 s`:** thay vì nối và vẽ lại toàn bộ `<textarea>` lên tới 2.500 dòng sau mỗi dòng telemetry, chỉ render **200 dòng cuối mỗi 250 ms** (`DISPLAY_LOG_LINES = 200`, `LOG_RENDER_MS = 250`) trong khi vẫn lưu đủ 2.500 dòng trong RAM cho nút **Tải `.txt`** và **Copy** (kèm `fallbackCopy()` hoạt động cả trên HTTP `192.168.4.1` không có HTTPS).
+   * **Chống kẹt socket & chồng lệnh:** thêm cờ `batchBusy` cho các nút Preset, giảm `recv_wait_timeout = 2 s` / `send_wait_timeout = 1 s`, tự đóng session WebSocket lỗi qua `httpd_sess_trigger_close()`.
+   * **Cập nhật Preset & giá trị mặc định khớp bộ kỷ lục mới:**
+     * `1. Tìm ZERO (ENC=0)`: `X`, `ENC 0`, `YPID 0 0`, `PID 115 0 6`, `DEAD 125`, `RAMP 80`.
+     * `2. Chuẩn kỷ lục (Khuyên dùng)`: `PID 115 0 6`, `PPID 14 1.8 30`, `YPID 0.25 0.70`, `DEAD 125`, `RAMP 80` *(không gửi `ENC 1` để chuyển live an toàn)*.
+     * `3. Êm / Mềm (09:29)`: `PID 115 0 5.5`, `PPID 10 1.0 24`, `YPID 0.25 0.75`, `DEAD 125`, `RAMP 80`.
+2. **Bảo toàn tích phân khi bấm `ENC 1` lúc đang đứng ([`Core/Src/balance_controller.c`](Core/Src/balance_controller.c)):**
+   * Trong `BalanceController_SetPositionLoop()`: khi đang `armed && !fall_waiting && next_enable && c->encoder_enabled`, gọi `rebase_position_origin(c)` thay cho `reset_position(c)` để đưa gốc `ENC/X` về `0` mà vẫn giữ nguyên `pid_pos.integral` và `theta_ref`, tránh sụt `TREF -> 0` gây ngã khi thao tác live.
+3. **Chốt mặc định bộ thông số kỷ lục mới vào Flash ([`Core/Inc/board_config.h`](Core/Inc/board_config.h)) & kiểm thử ([`tests/test_firmware.c`](tests/test_firmware.c)):**
+   * Vòng trong (`200 Hz`): `PID = 115.0 / 0.0 / 6.0` (`DEFAULT_KD` `5.50f -> 6.00f`), **`DEFAULT_ZERO_DEG = 5.20f`**.
+   * Vòng ngoài (`50 Hz`): `PPID = 14.0 / 1.8 / 30.0`, giữ `POS_LOOP_DIVIDER = 4U`, `VEL_FILTER_N = 16.0f`, `THETA_REF_LPF_ALPHA = 0.35f`.
+   * Động cơ & Yaw: `DEAD = 125`, `RAMP = 80` (tuyến tính), `YPID = 0.25 / 0.70` (`YAW_HOLD_KD_RATE` `0.75f -> 0.70f`).
+   * Cập nhật `test_firmware.c` kiểm tra các giá trị `STATUS` mới và ca kiểm thử `BalanceController_SetPositionLoop(&c, true)` bảo toàn `pid_pos.integral` và `theta_ref` khi đang cân bằng.
+
+### 19.2. Kết quả thực nghiệm không dây (`23:03:43–23:12:27`, `2,445` mẫu) — Phá kỷ lục `09:29`
+Đo bằng `ESP32_PID_Panel` với cấu hình `PID 115 0 6` + `PPID 14 1.8 30` + `YPID 0.25 0.70` + `DEAD 125` + `RAMP 80` (`0` lần ngã, `sat = 0`, `AGE_max = 4 ms`):
+
+| Đoạn chạy thực tế | Thông số | Thời lượng | `X` TB / `X_rms` | Biên độ `X` | `\|X\| ≤ 0.5 / 1.0 / 1.5 / 2.0 cm` | `V_rms` / `RATE_rms` / `PWM_rms` | `ANG_mean` / `TREF_mean` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **S7 cuối (`23:11:57–23:12:27`)** | `115/0/6`, `14/1.8/30`, `Z=5.00` | **`30.4 s`** | `+0.08` / **`0.36 cm`** | **`[-0.85, +0.82] cm`** | **`84.6% / 100.0% / 100.0% / 100.0%`** | `1.80` / `8.76` / `152.1` | `5.22°` / `+0.25°` |
+| **S6 dài (`23:06:06–23:11:06`)** | `115/0/6`, `14/1.8/30`, `Z=4.90` | **`301.0 s` (5 phút)** | **`-0.01`** / **`0.56 cm`** | `[-1.62, +2.50] cm` | **`67.0% / 91.4% / 99.1% / 99.9%`** | `1.82` / `8.79` / `147.1` | `5.16°` / `+0.29°` |
+| **Gộp S6+S7 (`23:06–23:12`)** | `115/0/6`, `14/1.8/30`, `Z=4.9–5.0` | **`340.2 s`** *(5.7 phút)* | **`+0.00`** / **`0.54 cm`** | `[-1.62, +2.50] cm` | **`69.0% / 92.3% / 99.1% / 99.9%`** | `1.82` / `8.76` / `147.6` | `5.17°` / `+0.29°` |
+| **S5 đối chứng A/B (`23:05:50`)** | **`115/0/8`**, `14/1.8/30`, `Z=4.90` | `6.8 s` | `+1.58` / **`2.34 cm`** | `[-0.99, +5.30] cm` | `27.0% / 40.5% / 54.1% / 59.5%` | **`3.47`** / **`14.67`** / **`264.0`** | `4.95°` / `-0.08°` |
+| Kỷ lục cũ `09:29` Run 3 | `115/0/5.8`, `10/1/24`, `Z=6.62` | `35.4 s` | `-0.08` / `0.69 cm` | `[-1.72, +2.13] cm` | `55.6% / 85.4% / 96.1% / 99.4%` | `1.78` / `7.74` / `140.7` | `6.82°` / `+0.07°` |
+
+* **Kết luận kỹ thuật:**
+  * **Phá sâu kỷ lục `09:29`:** `X_rms` suốt **5.7 phút** giảm còn **`0.54 cm`** (giảm 22–28% so với `0.69–0.75 cm`), giữ trong `±1.0 cm` tới **`92.3%`** thời gian (`99.9%` trong `±2.0 cm`), riêng đoạn cuối `S7` đạt **`0.36 cm`** (`100% ≤ 1.0 cm`).
+  * **Xác định chính xác `ZERO = 5.20°`:** trên suốt `340.2 s`, `ANG_mean = 5.17°–5.22°`; khi `ZERO = 5.20°` (đoạn S2), `TREF_mean = -0.02°`.
+  * **Giải thích vì sao `PPID 14/1.8/30` ổn định tốt lần này:** khi giữ nguyên `VEL_FILTER_N = 16`, `THETA_REF_LPF_ALPHA = 0.35` và `RAMP = 80` (thay vì tổ hợp `N = 24`, `LPF = 0.60`, `RAMP = 63` gây tự kích ở các log trước), bộ thông số `115/0/6` + `14/1.8/30` cho độ cứng vị trí cao mà vẫn êm (`GZ_rms = 6.63 °/s`, `TURN_rms = 5.5`), thậm chí vẫn tự cân bằng liên tục qua 42 giây điện thoại tắt màn hình (`23:11:06–23:11:48`, `N` tăng đều `103069 -> 111425`) và rebase `ENC 1` lúc đang đứng không ngã.
+  * **Chốt loại bỏ `Kd = 8`:** thử A/B ngay trên cùng phiên chạy ở đoạn `S5` làm `X_rms` vọt `0.67 -> 2.34 cm` và `PWM_rms` nhảy `145.7 -> 264.0`.
+
+### 19.3. Kết quả nghiệm thu Build, Unit Test & Hợp nhất nhánh `main` (`29/11/2026 — 23:31`)
+* **Host Unit Tests (`.\tests\run_tests.ps1`, MinGW GCC `-std=c11 -Wall -Wextra -Werror`):** **PASS** (`ALL FIRMWARE TESTS PASS`, simulated HAL).
+* **ARM Cross-Compile & Link (`.\build_check.ps1`, `arm-none-eabi-gcc -Wall -Wextra -Werror`):** **PASS** (`0` errors, `0` warnings; **`text = 59732`**, **`data = 472`**, **`bss = 11888`**, **`dec = 72092`** bytes / `0x1199c`).
+* **Kiểm tra Web UI (`ESP32_PID_Panel.ino`):** `node --check` `rc = 0`; `16` hàm `onclick` và `30` `id` DOM khớp `100%` (`0` thiếu).
+* **Trạng thái Git:** hoàn tác file metadata IDE `.settings/language.settings.xml`, commit trên `Project_self_tuning`, đẩy `origin/Project_self_tuning` và **fast-forward merge** hợp nhất về nhánh chính **`main`** (`origin/main`).

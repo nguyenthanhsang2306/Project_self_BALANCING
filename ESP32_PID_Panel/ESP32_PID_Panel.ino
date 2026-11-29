@@ -154,13 +154,14 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
     <h3>Preset nhanh (Theo phân tích log)</h3>
     <div class="row">
       <button class="btn purple" onclick="applyFindZero()">1. Tìm ZERO (ENC=0)</button>
-      <button class="btn green" onclick="applySoftPreset()">2. Êm (Khuyên dùng)</button>
-      <button class="btn blue" onclick="applyStdPreset()">3. Chuẩn 6V</button>
+      <button class="btn green" onclick="applyStdPreset()">2. Chuẩn kỷ lục (Khuyên dùng)</button>
+      <button class="btn blue" onclick="applySoftPreset()">3. Êm / Mềm (09:29)</button>
     </div>
     <p class="hint">
-      • <b>Tìm ZERO</b>: ENC=0, YPID=0, PID=80/0/4.5, DEAD=110, RAMP=55.<br>
-      • <b>Êm</b>: PID=80/0/4.5 | PPID=5.0/0.6/7.0 | YPID=0.2/0.8 | DEAD=110, RAMP=55.<br>
-      • <b>Chuẩn 6V</b>: PID=92/0/5.5 | PPID=9.0/1.8/12.5 | YPID=0.3/1.2 | DEAD=110, RAMP=48.
+      • <b>Tìm ZERO</b>: X, ENC=0, YPID=0, PID=115/0/6, DEAD=125, RAMP=80.<br>
+      • <b>Chuẩn kỷ lục</b>: PID=115/0/6 | PPID=14/1.8/30 | YPID=0.25/0.70 | DEAD=125, RAMP=80.<br>
+      • <b>Êm / Mềm (09:29)</b>: PID=115/0/5.5 | PPID=10/1.0/24 | YPID=0.25/0.75 | DEAD=125, RAMP=80.<br>
+      <i>(Preset 2 &amp; 3 không gửi ENC 1 nên đổi live lúc đang cân bằng an toàn, không giật TREF.)</i>
     </p>
   </div>
 
@@ -169,27 +170,27 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
     <div class="field-row">
       <label>ZERO (°)</label>
-      <input id="fZero" type="number" step="0.1" value="1.5">
+      <input id="fZero" type="number" step="0.05" value="5.20">
       <button class="btn sm" onclick="nudgeZero(-0.5)">-0.5</button>
-      <button class="btn sm" onclick="nudgeZero(-0.2)">-0.2</button>
-      <button class="btn sm" onclick="nudgeZero(0.2)">+0.2</button>
+      <button class="btn sm" onclick="nudgeZero(-0.1)">-0.1</button>
+      <button class="btn sm" onclick="nudgeZero(0.1)">+0.1</button>
       <button class="btn sm" onclick="nudgeZero(0.5)">+0.5</button>
       <button class="btn sm blue" onclick="sendZero()">Gửi</button>
     </div>
 
     <div class="field-row">
       <label>PID góc</label>
-      <input id="fKp" type="number" step="1" value="80" title="Kp">
+      <input id="fKp" type="number" step="1" value="115" title="Kp">
       <input id="fKi" type="number" step="0.1" value="0" title="Ki">
-      <input id="fKd" type="number" step="0.1" value="4.5" title="Kd">
+      <input id="fKd" type="number" step="0.1" value="6.0" title="Kd">
       <button class="btn sm blue" onclick="sendPid()">Gửi PID</button>
     </div>
 
     <div class="field-row">
       <label>PPID</label>
-      <input id="fPKp" type="number" step="0.5" value="5.0" title="Kp_pos">
-      <input id="fPKi" type="number" step="0.1" value="0.6" title="Ki_pos">
-      <input id="fPKd" type="number" step="0.5" value="7.0" title="Kd_pos">
+      <input id="fPKp" type="number" step="0.5" value="14.0" title="Kp_pos">
+      <input id="fPKi" type="number" step="0.1" value="1.8" title="Ki_pos">
+      <input id="fPKd" type="number" step="0.5" value="30.0" title="Kd_pos">
       <button class="btn sm blue" onclick="sendPPid()">Gửi PPID</button>
     </div>
 
@@ -198,17 +199,17 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
       <button class="btn sm red" onclick="sendCmd('ENC 0')">Tắt ENC 0</button>
       <button class="btn sm green" onclick="sendCmd('ENC 1')">Bật ENC 1</button>
       <label style="min-width:auto;margin-left:6px;">YPID</label>
-      <input id="fYKp" type="number" step="0.05" value="0.2" style="max-width:64px;">
-      <input id="fYKd" type="number" step="0.1" value="0.8" style="max-width:64px;">
+      <input id="fYKp" type="number" step="0.05" value="0.25" style="max-width:64px;">
+      <input id="fYKd" type="number" step="0.05" value="0.70" style="max-width:64px;">
       <button class="btn sm blue" onclick="sendYPid()">Gửi</button>
     </div>
 
     <div class="field-row">
       <label>DEAD</label>
-      <input id="fDead" type="number" step="5" value="110">
+      <input id="fDead" type="number" step="5" value="125">
       <button class="btn sm blue" onclick="sendCmd('DEAD '+val('fDead'))">Gửi</button>
       <label style="min-width:44px;margin-left:4px;">RAMP</label>
-      <input id="fRamp" type="number" step="5" value="55">
+      <input id="fRamp" type="number" step="5" value="80">
       <button class="btn sm blue" onclick="sendCmd('RAMP '+val('fRamp'))">Gửi</button>
     </div>
 
@@ -230,7 +231,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
   <div class="card">
     <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-      <h3 style="margin:0;">Log Telemetry (<span id="logCnt">0</span> dòng)</h3>
+      <h3 style="margin:0;">Log Telemetry (<span id="logCnt">0</span> dòng · hiện 200 cuối)</h3>
       <div style="display:flex;gap:5px;">
         <button class="btn sm" id="btnPause" onclick="togglePause()">Tạm dừng</button>
         <button class="btn sm green" onclick="downloadLog()">Tải .txt</button>
@@ -239,7 +240,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
       </div>
     </div>
     <textarea id="logBox" readonly placeholder="Đang chờ dữ liệu từ STM32..."></textarea>
-    <p class="hint">Format giống hệt Motor_PID_Panel (HH:MM:SS → / ←). Bấm <b>Tải .txt</b> sau khi test để gửi file log phân tích.</p>
+    <p class="hint">Lưu đủ tối đa 2500 dòng trong RAM (chỉ vẽ 200 dòng cuối để tránh lag điện thoại). Bấm <b>Tải .txt</b> hoặc <b>Copy</b> để xuất toàn bộ log.</p>
   </div>
 </div>
 
@@ -249,7 +250,12 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   let streamOn = true;
   let logPaused = false;
   const MAX_LOG_LINES = 2500;
+  const DISPLAY_LOG_LINES = 200;
+  const LOG_RENDER_MS = 250;
   const logLines = [];
+  let logDirty = false;
+  let logRenderTimer = null;
+  let batchBusy = false;
 
   function pad2(n) { return String(n).padStart(2, "0"); }
   function nowHms() {
@@ -258,14 +264,29 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   }
   function val(id) { return (document.getElementById(id).value || "").trim().replace(",", "."); }
 
+  function flushLogRender() {
+    logRenderTimer = null;
+    if (!logDirty) return;
+    logDirty = false;
+    document.getElementById("logCnt").innerText = String(logLines.length);
+    const box = document.getElementById("logBox");
+    const start = Math.max(0, logLines.length - DISPLAY_LOG_LINES);
+    box.value = logLines.slice(start).join("\n");
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function scheduleLogRender() {
+    logDirty = true;
+    if (!logRenderTimer) {
+      logRenderTimer = setTimeout(flushLogRender, LOG_RENDER_MS);
+    }
+  }
+
   function appendLog(prefix, text) {
     if (logPaused) return;
     logLines.push(nowHms() + " " + prefix + " " + text);
     if (logLines.length > MAX_LOG_LINES) logLines.shift();
-    document.getElementById("logCnt").innerText = String(logLines.length);
-    const box = document.getElementById("logBox");
-    box.value = logLines.join("\n");
-    box.scrollTop = box.scrollHeight;
+    scheduleLogRender();
   }
 
   function parseFields(line) {
@@ -365,16 +386,21 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   }
 
   function sendBatch(cmds) {
-    cmds.forEach((c, idx) => setTimeout(() => sendCmd(c), idx * 90));
+    if (batchBusy) return;
+    batchBusy = true;
+    cmds.forEach((c, idx) => setTimeout(() => {
+      sendCmd(c);
+      if (idx === cmds.length - 1) batchBusy = false;
+    }, idx * 90));
   }
   function applyFindZero() {
-    sendBatch(["X", "ENC 0", "YPID 0 0", "PID 80 0 4.5", "DEAD 110", "RAMP 55"]);
-  }
-  function applySoftPreset() {
-    sendBatch(["PID 80 0 4.5", "PPID 5 0.6 7", "YPID 0.2 0.8", "DEAD 110", "RAMP 55", "ENC 1"]);
+    sendBatch(["X", "ENC 0", "YPID 0 0", "PID 115 0 6", "DEAD 125", "RAMP 80"]);
   }
   function applyStdPreset() {
-    sendBatch(["PID 92 0 5.5", "PPID 9 1.8 12.5", "YPID 0.3 1.2", "DEAD 110", "RAMP 48", "ENC 1"]);
+    sendBatch(["PID 115 0 6", "PPID 14 1.8 30", "YPID 0.25 0.70", "DEAD 125", "RAMP 80"]);
+  }
+  function applySoftPreset() {
+    sendBatch(["PID 115 0 5.5", "PPID 10 1.0 24", "YPID 0.25 0.75", "DEAD 125", "RAMP 80"]);
   }
 
   function toggleStream() {
@@ -388,16 +414,28 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   }
   function clearLog() {
     logLines.length = 0;
+    logDirty = false;
+    if (logRenderTimer) { clearTimeout(logRenderTimer); logRenderTimer = null; }
     document.getElementById("logCnt").innerText = "0";
     document.getElementById("logBox").value = "";
   }
+  function fallbackCopy(text) {
+    const tmp = document.createElement("textarea");
+    tmp.value = text;
+    tmp.style.position = "fixed";
+    tmp.style.opacity = "0";
+    document.body.appendChild(tmp);
+    tmp.focus();
+    tmp.select();
+    try { document.execCommand("copy"); } catch (_) {}
+    document.body.removeChild(tmp);
+  }
   function copyLog() {
-    const box = document.getElementById("logBox");
-    box.select();
+    const fullText = logLines.join("\r\n");
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(box.value).catch(() => document.execCommand("copy"));
+      navigator.clipboard.writeText(fullText).catch(() => fallbackCopy(fullText));
     } else {
-      document.execCommand("copy");
+      fallbackCopy(fullText);
     }
     const b = document.getElementById("btnCopy");
     b.innerText = "Đã Copy";
@@ -555,7 +593,9 @@ static void wsBroadcastWork(void *arg) {
 
       for (size_t i = 0; i < fds; ++i) {
         if (httpd_ws_get_fd_info(httpServer, clientFds[i]) == HTTPD_WS_CLIENT_WEBSOCKET) {
-          httpd_ws_send_frame_async(httpServer, clientFds[i], &wsPkt);
+          if (httpd_ws_send_frame_async(httpServer, clientFds[i], &wsPkt) != ESP_OK) {
+            httpd_sess_trigger_close(httpServer, clientFds[i]);
+          }
         }
       }
     }
@@ -669,8 +709,8 @@ static void startWebServer() {
   config.server_port = 80;
   config.max_open_sockets = 7;
   config.lru_purge_enable = true;
-  config.recv_wait_timeout = 5;
-  config.send_wait_timeout = 5;
+  config.recv_wait_timeout = 2;
+  config.send_wait_timeout = 1;
 
   if (httpd_start(&httpServer, &config) != ESP_OK) {
     return;
