@@ -372,7 +372,7 @@ Trong quá trình tối ưu giảm trôi vị trí trên cấu hình chạy pin 
 
 ---
 
-## 19. Khắc phục lag Web UI ESP32-C6, Safe Rebase `ENC 1`, Phá kỷ lục đứng yên 5.7 phút (`23:03–23:12`) & Hợp nhất về nhánh chính `main` (29/11/2026)
+## 19. Khắc phục lag Web UI ESP32-C6, Safe Rebase `ENC 1`, Phá kỷ lục đứng yên 5.7 phút (`23:03–23:12`) & Đưa báo cáo lên `main` (29/11/2026)
 
 ### 19.1. Các thay đổi mã nguồn đã hoàn thiện (`Project_self_BALANCING`)
 1. **Khắc phục giật lag Web UI & nâng cấp bảng điều khiển không dây ([`ESP32_PID_Panel/ESP32_PID_Panel.ino`](ESP32_PID_Panel/ESP32_PID_Panel.ino)):**
@@ -407,8 +407,8 @@ Trong quá trình tối ưu giảm trôi vị trí trên cấu hình chạy pin 
   * **Giải thích vì sao `PPID 14/1.8/30` ổn định tốt lần này:** khi giữ nguyên `VEL_FILTER_N = 16`, `THETA_REF_LPF_ALPHA = 0.35` và `RAMP = 80` (thay vì tổ hợp `N = 24`, `LPF = 0.60`, `RAMP = 63` gây tự kích ở các log trước), bộ thông số `115/0/6` + `14/1.8/30` cho độ cứng vị trí cao mà vẫn êm (`GZ_rms = 6.63 °/s`, `TURN_rms = 5.5`), thậm chí vẫn tự cân bằng liên tục qua 42 giây điện thoại tắt màn hình (`23:11:06–23:11:48`, `N` tăng đều `103069 -> 111425`) và rebase `ENC 1` lúc đang đứng không ngã.
   * **Chốt loại bỏ `Kd = 8`:** thử A/B ngay trên cùng phiên chạy ở đoạn `S5` làm `X_rms` vọt `0.67 -> 2.34 cm` và `PWM_rms` nhảy `145.7 -> 264.0`.
 
-### 19.3. Kết quả nghiệm thu Build, Unit Test & Hợp nhất nhánh `main` (`29/11/2026 — 23:31`)
+### 19.3. Kết quả nghiệm thu Build, Unit Test & Trạng thái nhánh Git (`29/11/2026 — 23:31`)
 * **Host Unit Tests (`.\tests\run_tests.ps1`, MinGW GCC `-std=c11 -Wall -Wextra -Werror`):** **PASS** (`ALL FIRMWARE TESTS PASS`, simulated HAL).
 * **ARM Cross-Compile & Link (`.\build_check.ps1`, `arm-none-eabi-gcc -Wall -Wextra -Werror`):** **PASS** (`0` errors, `0` warnings; **`text = 59732`**, **`data = 472`**, **`bss = 11888`**, **`dec = 72092`** bytes / `0x1199c`).
 * **Kiểm tra Web UI (`ESP32_PID_Panel.ino`):** `node --check` `rc = 0`; `16` hàm `onclick` và `30` `id` DOM khớp `100%` (`0` thiếu).
-* **Trạng thái Git:** hoàn tác file metadata IDE `.settings/language.settings.xml`, commit trên `Project_self_tuning`, đẩy `origin/Project_self_tuning` và **fast-forward merge** hợp nhất về nhánh chính **`main`** (`origin/main`).
+* **Trạng thái Git:** hoàn tác file metadata IDE `.settings/language.settings.xml`, giữ nguyên toàn bộ code tinh chỉnh trên nhánh `Project_self_tuning` (`origin/Project_self_tuning`); nhánh chính **`main`** (`origin/main`) giữ nguyên bộ khung phần cứng & driver nền (`0fb769e`) và chỉ bổ sung riêng file tài liệu `docs/TONG_HOP_CONG_VIEC.md`.
