@@ -134,10 +134,11 @@ static void position_hold_loop(BalanceController_t *c, float dtp) {
     c->v_wheel += alpha * (raw_v_wheel - c->v_wheel);
     c->v += alpha * (raw_v_com - c->v);
 
-    /* Bù gia tốc ngang bánh xe (đã lọc thông thấp) cho Kalman IMU */
+    /* Bù gia tốc ngang bánh xe (lọc thông thấp tau = 60 ms độc lập tần số vòng ngoài) cho Kalman IMU */
     float raw_a_wheel = (c->v_wheel - c->v_wheel_prev) / dtp;
     c->v_wheel_prev = c->v_wheel;
-    c->a_wheel_filt += 0.25f * (raw_a_wheel - c->a_wheel_filt);
+    float alpha_acc = dtp / (dtp + 0.060f);
+    c->a_wheel_filt += alpha_acc * (raw_a_wheel - c->a_wheel_filt);
     float a_imu_g = -(float)c->control_sign * (c->a_wheel_filt / GRAVITY_G);
     ICM20602_SetLinearAccel(c->imu, a_imu_g);
 

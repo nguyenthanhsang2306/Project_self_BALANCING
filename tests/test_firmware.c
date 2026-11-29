@@ -15,6 +15,7 @@ uint32_t SystemCoreClock=80000000U;
 static uint32_t tick;
 static I2C_HandleTypeDef bus;
 static UART_HandleTypeDef uart;
+static UART_HandleTypeDef aux_uart;
 static TIM_HandleTypeDef timer={&mock_tim1};
 static TIM_HandleTypeDef enc_l_tim={&mock_tim2};
 static TIM_HandleTypeDef enc_r_tim={&mock_tim3};
@@ -23,8 +24,11 @@ static uint8_t reg_1a,reg_1d;
 static int read_count,pwm_stop_count,standby_low_count;
 static float tilt_deg, gz_dps;
 static uint8_t *rx_destination;
+static uint8_t *aux_rx_destination;
 static char serial_output[65536];
 static size_t output_size;
+static char aux_serial_output[65536];
+static size_t aux_output_size;
 extern ICM20602_t imu;
 extern Motor_System_t motor_sys;
 extern BalanceController_t controller;
@@ -90,19 +94,29 @@ HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *b,uint16_t a,uint16_t r,ui
     return HAL_OK;
 }
 HAL_StatusTypeDef HAL_UART_Transmit_IT(UART_HandleTypeDef *u,uint8_t *p,uint16_t n) {
-    if(output_size+n<sizeof(serial_output)) {
+    if(u==&aux_uart) {
+        if(aux_output_size+n<sizeof(aux_serial_output)) {
+            memcpy(aux_serial_output+aux_output_size,p,n); aux_output_size+=n; aux_serial_output[aux_output_size]=0;
+        }
+    } else if(output_size+n<sizeof(serial_output)) {
         memcpy(serial_output+output_size,p,n); output_size+=n; serial_output[output_size]=0;
     }
     HAL_UART_TxCpltCallback(u); return HAL_OK;
 }
 HAL_StatusTypeDef HAL_UART_Receive_IT(UART_HandleTypeDef *u,uint8_t *p,uint16_t n) {
-    (void)u; assert(n==1); rx_destination=p; return HAL_OK;
+    assert(n==1);
+    if(u==&aux_uart) aux_rx_destination=p; else rx_destination=p;
+    return HAL_OK;
 }
 HAL_StatusTypeDef HAL_UART_AbortReceive(UART_HandleTypeDef *u) { (void)u; return HAL_OK; }
 static void raw_rx(const char *s) {
     while(*s) { *rx_destination=(uint8_t)*s++; HAL_UART_RxCpltCallback(&uart); }
 }
+static void aux_raw_rx(const char *s) {
+    while(*s) { *aux_rx_destination=(uint8_t)*s++; HAL_UART_RxCpltCallback(&aux_uart); }
+}
 static void send(const char *s) { raw_rx(s); for(int i=0;i<16;i++) App_Run(); }
+static void send_aux(const char *s) { aux_raw_rx(s); for(int i=0;i<16;i++) App_Run(); }
 static void step(void) { tick+=5; App_TimerTick(); App_Run(); }
 
 static void test_sensor(void) {
@@ -149,8 +163,12 @@ static void test_motor_and_controller(void) {
     /* Explicit unit signs + soft deadband ramp check */
     m.left_sign=1; m.right_sign=1; m.enc_left_sign=1; m.enc_right_sign=1;
     assert(Motor_Enable(&m)); m.limit=300; m.deadband=35; m.deadband_ramp=35;
-    assert(Motor_SetSpeed(&m,10,-10)); /* inside ramp: |db| = 10 -> total 20 */
+    assert(Motor_SetSpeed(&m,2,-2)); /* dead cut around 0 */
+    assert(mock_tim1.CCR1==0 && mock_tim1.CCR2==0);
+    assert(Motor_SetSpeed(&m,10,-10)); /* linear soft ramp: |db| = 10 -> total 20 */
     assert(mock_tim1.CCR1==20 && mock_tim1.CCR2==20);
+    assert(Motor_SetSpeed(&m,35,-35)); /* at ramp edge: full deadband 35 -> total 70 */
+    assert(mock_tim1.CCR1==70 && mock_tim1.CCR2==70);
     assert(Motor_SetSpeed(&m,500,-100)); assert(mock_tim1.CCR1==300 && mock_tim1.CCR2==135);
     assert(mock_a.outputs&GPIO_PIN_10); assert(!(mock_b.outputs&GPIO_PIN_6));
     assert(!(mock_b.outputs&GPIO_PIN_7));
@@ -224,16 +242,26 @@ static void test_motor_and_controller(void) {
 }
 static void test_app(void) {
     tilt_deg=0; gz_dps=0;
+    App_AttachAuxUart(&aux_uart);
     App_Init(&bus,&uart,&timer,&enc_l_tim,&enc_r_tim); step();
     assert(imu.ready && !motor_sys.enabled); /* stays OFF after calibration */
+    assert(aux_output_size > 0 && strstr(aux_serial_output,"LPUART1 READY"));
+    send_aux("PID 80 0 4.5\r");
+    assert(fabsf(controller.pid_angle.Kp-80.0f)<0.01f && fabsf(controller.pid_angle.Kd-4.5f)<0.01f);
+    send_aux("M 120 120\r"); assert(motor_sys.enabled);
+    aux_raw_rx("X"); assert(!(mock_c.outputs&GPIO_PIN_0)); App_Run();
+    assert(!motor_sys.enabled);
+    send("PID 92 0 5.5\r");
     for(int j=0;j<100;j++) App_Run();
     size_t quiet_size=output_size;
     for(int j=0;j<100;j++) step();
     assert(output_size==quiet_size);
     send("STATUS\r"); assert(output_size>quiet_size);
     assert(strstr(serial_output,"WHO=0x12"));
-    assert(strstr(serial_output,"RAMP=48"));
-    assert(strstr(serial_output,"YPID="));
+    assert(strstr(serial_output,"ZERO=6.4000"));
+    assert(strstr(serial_output,"DEAD=125 RAMP=68"));
+    assert(strstr(serial_output,"PPID=13.0000,1.0000,30.0000"));
+    assert(strstr(serial_output,"YPID=0.2500,0.7000"));
     assert(strstr(serial_output,"YSIGN=-1"));
     send("LOG 1\r");
     quiet_size=output_size;
@@ -328,7 +356,23 @@ static void test_app(void) {
     send("C\r"); step();
     send("M 150 150\r"); for(int k=0;k<4;k++){ tick+=5; App_TimerTick(); } App_Run();
     assert(!motor_sys.enabled && strcmp(controller.reason,"DEADLINE_MISS")==0);
-    puts("PASS app: quiet/log/status, v4.0 tuning commands, manual timeout, X flush, I2C miss & recovery, watchdog, deadline");
+
+    /* Auto-recovery from IMU_STALE while stopped keeps motors OFF and restores IMU=OK */
+    send("C\r"); step(); assert(imu.ready);
+    stale=true;
+    for(unsigned k=0;k<=IMU_MAX_CONSEC_MISS;k++) step();
+    assert(!imu.ready && strcmp(imu.error,"IMU_STALE")==0);
+    /* Still stale after 1s -> stays !imu.ready */
+    for(int k=0;k<205;k++) step();
+    assert(!imu.ready);
+    /* Once sensor wakes/wires reconnect -> auto-recovers within 1s without needing C */
+    stale=false; tilt_deg=7.8f;
+    for(int k=0;k<205;k++) step();
+    assert(imu.ready && strcmp(imu.error,"OK")==0 && !motor_sys.enabled);
+    assert(fabsf(imu.pitch_kalman-7.8f)<0.2f);
+    assert(strstr(serial_output,"EVENT IMU_RECOVERED"));
+    tilt_deg=0;
+    puts("PASS app: quiet/log/status, v4.0 tuning commands, manual timeout, X flush, I2C miss & auto-recovery, watchdog, deadline");
 }
 int main(void) {
     test_sensor(); test_motor_and_controller(); test_app();

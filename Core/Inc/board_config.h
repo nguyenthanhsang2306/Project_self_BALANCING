@@ -31,27 +31,27 @@
 #define DEFAULT_PWM_LIMIT      999
 #define ABSOLUTE_PWM_LIMIT     999
 #define MANUAL_MAX_PWM         999
-#define DEFAULT_DEADBAND       110      /* Chỉnh live bằng lệnh DEAD (0..250) */
-#define MOTOR_DEADBAND_RAMP     48      /* Chỉnh live bằng lệnh RAMP (1..100) */
+#define DEFAULT_DEADBAND       125      /* Chỉnh live bằng lệnh DEAD (0..250) */
+#define MOTOR_DEADBAND_RAMP     68      /* Chỉnh live bằng lệnh RAMP (1..100) */
 
 /* ---------------- VÒNG TRONG: PD CÂN BẰNG GÓC THUẦN (200 Hz, VM = 6.0V) ---------------- */
-#define DEFAULT_KP              92.00f
+#define DEFAULT_KP             115.00f
 #define DEFAULT_KI               0.00f
-#define DEFAULT_KD               5.50f
+#define DEFAULT_KD               6.00f
 #define ANGLE_INTEGRAL_LIMIT    25.0f
 
-/* Góc cân bằng cơ học & bộ dấu đồng bộ với khung xe hiện tại (ICM-20602) */
-#define DEFAULT_ZERO_DEG         1.50f
+/* Góc cân bằng cơ học thực nghiệm (E5V không dây: 6.40 độ) & bộ dấu chuẩn */
+#define DEFAULT_ZERO_DEG         6.40f
 #define DEFAULT_CONTROL_SIGN    -1
 #define DEFAULT_LEFT_SIGN       -1
 #define DEFAULT_RIGHT_SIGN      -1
 
 /* ---------------- VÒNG NGOÀI: PID GIỮ VỊ TRÍ KHỐI TÂM x_ref = 0 (50 Hz) ---------------- */
-#define DEFAULT_KP_POS           9.00f
-#define DEFAULT_KI_POS           1.80f
-#define DEFAULT_KD_POS          12.50f
+#define DEFAULT_KP_POS          13.00f
+#define DEFAULT_KI_POS           1.00f
+#define DEFAULT_KD_POS          30.00f
 #define MAX_TARGET_ANGLE_DEG     8.0f
-#define POS_INTEGRAL_LIMIT       3.20f  /* 1.80 * 3.20 = +-5.76 độ bù lệch trọng tâm tĩnh */
+#define POS_INTEGRAL_LIMIT       3.20f  /* Bù lệch trọng tâm tĩnh tối đa */
 #define THETA_REF_LPF_ALPHA      0.35f
 #define POS_LOOP_DIVIDER         4U     /* Vòng vị trí chạy 50 Hz (~20 ms) */
 #define VEL_FILTER_N            16.0f   /* Bộ lọc đạo hàm vận tốc bậc 1 (N = 16 -> trễ ~62ms) */
@@ -60,8 +60,8 @@
 
 /* ---------------- KHÓA HƯỚNG YAW TẠI CHỖ (Encoder vi sai + Gyro Z @ 200 Hz) ---------------- */
 #define DEFAULT_YAW_SIGN        (-1)
-#define YAW_HOLD_KP_PULSE        0.30f
-#define YAW_HOLD_KD_RATE         1.20f
+#define YAW_HOLD_KP_PULSE        0.25f
+#define YAW_HOLD_KD_RATE         0.70f
 #define YAW_HOLD_MAX_PWM       120.0f
 #define YAW_HOLD_MAX_TILT_DEG   12.0f
 
@@ -90,6 +90,7 @@
 #define IMU_RETRY_BUDGET_US     1800U /* Chỉ thử đọc lại ngay trong cùng chu kỳ 5 ms nếu lần 1 lỗi nhanh + recover < 1.8 ms */
 #define IMU_MAX_CONSEC_MISS      6U
 #define IMU_MAX_AGE_MS          35U
+#define IMU_RECOVER_INTERVAL_MS 1000U   /* Chu kỳ tự đánh thức lại IMU khi đang STOP/FAULT (ms) */
 #define IMU_CALIB_SAMPLES      300U     /* Calib ~0.6 giây kèm kiểm tra đứng yên (IMU_MOVING) */
 #define IMU_CALIB_MAX_GYRO_SPREAD_DPS 6.0f
 #define IMU_CALIB_MAX_ACC_SPREAD_G    0.15f

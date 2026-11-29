@@ -14,12 +14,14 @@ Motor_System_t motor_sys;
 BalanceController_t controller;
 static I2C_HandleTypeDef *bus;
 static UART_HandleTypeDef *serial;
-static uint8_t rx_byte,rx_queue[128],tx_queue[2048];
+static UART_HandleTypeDef *aux_serial;
+static uint8_t rx_byte,aux_rx_byte,rx_queue[128],tx_queue[2048],aux_tx_queue[2048];
 static volatile uint16_t rx_head,rx_tail,tx_head,tx_tail,tx_length;
-static volatile uint8_t tx_busy,stop_requested,serial_fault,deadline_fault;
+static volatile uint16_t aux_tx_head,aux_tx_tail,aux_tx_length;
+static volatile uint8_t tx_busy,aux_tx_busy,stop_requested,serial_fault,deadline_fault;
 static volatile uint8_t scheduling;
 static volatile uint32_t pending,last_control_ms;
-static uint32_t last_cycles,last_log,manual_started;
+static uint32_t last_cycles,last_log,manual_started,last_imu_recover_ms;
 static char command[80];
 static unsigned command_length;
 static bool discard_line;
@@ -36,59 +38,79 @@ static uint32_t cycles(void) {
     return DWT->CYCCNT;
 #endif
 }
-static void say(const char *text) {
-    size_t n=strlen(text);
-    unsigned available=(tx_tail+sizeof(tx_queue)-tx_head-1U)%sizeof(tx_queue);
+static void enqueue_tx(uint8_t *queue,size_t cap,volatile uint16_t *head,volatile uint16_t *tail,const char *text,size_t n) {
+    unsigned available=(unsigned)((*tail+cap-*head-1U)%cap);
     if(n>available) return;
     for(size_t i=0;i<n;i++) {
-        tx_queue[tx_head]=(uint8_t)text[i]; __DMB();
-        tx_head=(tx_head+1U)%sizeof(tx_queue);
+        queue[*head]=(uint8_t)text[i]; __DMB();
+        *head=(uint16_t)((*head+1U)%cap);
     }
 }
+static void say(const char *text) {
+    size_t n=strlen(text);
+    if(serial) enqueue_tx(tx_queue,sizeof(tx_queue),&tx_head,&tx_tail,text,n);
+    if(aux_serial) enqueue_tx(aux_tx_queue,sizeof(aux_tx_queue),&aux_tx_head,&aux_tx_tail,text,n);
+}
+static void service_uart_tx(UART_HandleTypeDef *uart,uint8_t *queue,size_t cap,
+                            volatile uint16_t *head,volatile uint16_t *tail,
+                            volatile uint16_t *length,volatile uint8_t *busy) {
+    if(!uart || *busy || *head==*tail) return;
+    unsigned n=*head>*tail?(unsigned)(*head-*tail):(unsigned)(cap-*tail);
+    if(n>64U) n=64U;
+    *length=(uint16_t)n; *busy=1;
+    if(HAL_UART_Transmit_IT(uart,&queue[*tail],*length)!=HAL_OK) *busy=0;
+}
 static void service_tx(void) {
-    if(tx_busy || tx_head==tx_tail) return;
-    unsigned n=tx_head>tx_tail?(unsigned)(tx_head-tx_tail):sizeof(tx_queue)-tx_tail;
-    if(n>64) n=64;
-    tx_length=(uint16_t)n; tx_busy=1;
-    if(HAL_UART_Transmit_IT(serial,&tx_queue[tx_tail],tx_length)!=HAL_OK) tx_busy=0;
+    service_uart_tx(serial,tx_queue,sizeof(tx_queue),&tx_head,&tx_tail,&tx_length,&tx_busy);
+    service_uart_tx(aux_serial,aux_tx_queue,sizeof(aux_tx_queue),&aux_tx_head,&aux_tx_tail,&aux_tx_length,&aux_tx_busy);
 }
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *uart) {
-    if(uart!=serial) return;
-    tx_tail=(tx_tail+tx_length)%sizeof(tx_queue); __DMB(); tx_busy=0;
+    if(uart==serial) {
+        tx_tail=(uint16_t)((tx_tail+tx_length)%sizeof(tx_queue)); __DMB(); tx_busy=0;
+    } else if(uart==aux_serial) {
+        aux_tx_tail=(uint16_t)((aux_tx_tail+aux_tx_length)%sizeof(aux_tx_queue)); __DMB(); aux_tx_busy=0;
+    }
 }
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart) {
-    if(uart!=serial) return;
-    if(rx_byte=='x' || rx_byte=='X') {
+static void handle_rx_byte(UART_HandleTypeDef *uart,uint8_t *slot) {
+    uint8_t b=*slot;
+    if(b=='x' || b=='X') {
         Motor_EmergencyCut(&motor_sys); stop_requested=1;
     } else {
-        uint16_t next=(rx_head+1U)%sizeof(rx_queue);
+        uint16_t next=(uint16_t)((rx_head+1U)%sizeof(rx_queue));
         if(next==rx_tail) {
 #ifdef UNIT_TEST
             Motor_EmergencyCut(&motor_sys); serial_fault=1;
 #endif
         } else {
-            rx_queue[rx_head]=rx_byte; __DMB(); rx_head=next;
+            rx_queue[rx_head]=b; __DMB(); rx_head=next;
         }
     }
-    if(HAL_UART_Receive_IT(serial,&rx_byte,1)!=HAL_OK) {
+    if(HAL_UART_Receive_IT(uart,slot,1)!=HAL_OK) {
 #ifdef UNIT_TEST
         Motor_EmergencyCut(&motor_sys); serial_fault=1;
 #endif
     }
 }
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart) {
+    if(uart==serial) handle_rx_byte(serial,&rx_byte);
+    else if(uart==aux_serial) handle_rx_byte(aux_serial,&aux_rx_byte);
+}
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *uart) {
-    if(uart==serial) {
+    if(uart==serial || uart==aux_serial) {
 #ifdef UNIT_TEST
         Motor_EmergencyCut(&motor_sys); serial_fault=1;
 #else
         /* Xóa các cờ lỗi phần cứng UART do rung lắc cáp USB/nhiễu chổi than và tiếp tục nhận */
-        __HAL_UART_CLEAR_OREFLAG(serial);
-        __HAL_UART_CLEAR_NEFLAG(serial);
-        __HAL_UART_CLEAR_FEFLAG(serial);
-        __HAL_UART_CLEAR_PEFLAG(serial);
-        (void)HAL_UART_Receive_IT(serial,&rx_byte,1);
+        __HAL_UART_CLEAR_OREFLAG(uart);
+        __HAL_UART_CLEAR_NEFLAG(uart);
+        __HAL_UART_CLEAR_FEFLAG(uart);
+        __HAL_UART_CLEAR_PEFLAG(uart);
+        (void)HAL_UART_Receive_IT(uart,(uart==serial)?&rx_byte:&aux_rx_byte,1);
 #endif
     }
+}
+void App_AttachAuxUart(UART_HandleTypeDef *aux) {
+    aux_serial=aux;
 }
 void App_TimerTick(void) {
     if(!scheduling) return;
@@ -181,7 +203,9 @@ static void calibrate(void) {
     halt("CALIB",false); scheduling=0; flush_rx();
     say("CALIB: keep still, ICM-20602 Z up. Wait ~1 second.\r\n");
     uint32_t start=HAL_GetTick();
-    while((tx_busy || tx_head!=tx_tail) && HAL_GetTick()-start<250U) service_tx();
+    while((tx_busy || tx_head!=tx_tail ||
+           (aux_serial && (aux_tx_busy || aux_tx_head!=aux_tx_tail))) &&
+          HAL_GetTick()-start<250U) service_tx();
     bool ok=false;
     for(unsigned attempt=0; attempt<5U && !ok; attempt++) {
         HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
@@ -193,6 +217,7 @@ static void calibrate(void) {
     uint32_t key=__get_PRIMASK(); __disable_irq();
     pending=0; last_cycles=0; last_control_ms=HAL_GetTick(); scheduling=1;
     __set_PRIMASK(key);
+    last_imu_recover_ms=HAL_GetTick();
     say(ok?"CALIB OK. Motors OFF. Send ARM to balance, X to stop.\r\n":"CALIB FAILED. Fix wiring/hold still, send C.\r\n");
 }
 static bool parse_value(const char *token,float *value) {
@@ -325,8 +350,10 @@ void App_Init(I2C_HandleTypeDef *i2c,UART_HandleTypeDef *uart,TIM_HandleTypeDef 
     bool motor_ok=Motor_Init(&motor_sys,pwm,enc_l,enc_r);
     BalanceController_Init(&controller,&imu,&motor_sys);
     if(HAL_UART_Receive_IT(serial,&rx_byte,1)!=HAL_OK) serial_fault=1;
+    if(aux_serial && HAL_UART_Receive_IT(aux_serial,&aux_rx_byte,1)!=HAL_OK) serial_fault=1;
     say(PROTOCOL_GREETING);
     say("200Hz ICM-20602 / TIM1 10kHz / motors OFF / BIN2=PA10-D2\r\n");
+    if(aux_serial) say("LPUART1 READY: ESP32-C6 WiFi Tuning on D6(PB10 RX)/A4(PC1 TX)\r\n");
     if(!motor_ok) say("PWM CONFIG ERROR: expected TIM1 CH1+CH2 PSC=7 ARR=999, clock=80MHz\r\n");
     if(motor_sys.enc_ready) say("ENCODER READY: Left=TIM2(PA0/PA1), Right=TIM3(PA6/PA7)\r\n");
     else say("ENCODER DISABLED: running angle-only mode\r\n");
@@ -347,6 +374,10 @@ void App_Run(void) {
         if(uart_error) {
             (void)HAL_UART_AbortReceive(serial);
             if(HAL_UART_Receive_IT(serial,&rx_byte,1)!=HAL_OK) serial_fault=1;
+            if(aux_serial) {
+                (void)HAL_UART_AbortReceive(aux_serial);
+                if(HAL_UART_Receive_IT(aux_serial,&aux_rx_byte,1)!=HAL_OK) serial_fault=1;
+            }
         }
         say("MOTOR STOPPED.\r\n");
     }
@@ -354,6 +385,9 @@ void App_Run(void) {
     /* Tự động kích hoạt lại nhận ngắt UART nếu bị nhỡ do xung đột khóa HAL_LOCK khi đang truyền TX */
     if(serial && serial->RxState==HAL_UART_STATE_READY) {
         (void)HAL_UART_Receive_IT(serial,&rx_byte,1);
+    }
+    if(aux_serial && aux_serial->RxState==HAL_UART_STATE_READY) {
+        (void)HAL_UART_Receive_IT(aux_serial,&aux_rx_byte,1);
     }
 #endif
     uint32_t key=__get_PRIMASK(); __disable_irq();
@@ -372,6 +406,7 @@ void App_Run(void) {
             if(imu.ready) {
                 if(!isfinite(dt) || dt<0.002f || dt>0.015f) dt=0.005f;
                 if(!ICM20602_UpdateAngle(&imu,dt)) {
+                    last_imu_recover_ms=HAL_GetTick();
                     if(mode==BALANCING) halt(imu.error, true);
                 } else {
                     last_control_ms=HAL_GetTick();
@@ -380,6 +415,22 @@ void App_Run(void) {
                     }
                 }
             }
+        }
+    }
+    /* Tự động đánh thức lại IMU sau mỗi 1s nếu đang dừng (STOP/FAULT) mà bị IMU_STALE / I2C_READ */
+    if(!imu.ready && mode!=BALANCING && mode!=MANUAL &&
+       (uint32_t)(HAL_GetTick()-last_imu_recover_ms)>=IMU_RECOVER_INTERVAL_MS) {
+        last_imu_recover_ms=HAL_GetTick();
+        if(ICM20602_Recover(&imu,bus)) {
+            if(mode==FAULT) { mode=STOPPED; reason="READY"; }
+            else if(!strcmp(reason,"IMU_STALE") || !strcmp(reason,"I2C_READ") ||
+                    !strcmp(reason,"IMU_NOT_FOUND") || !strcmp(reason,"IMU_MOVING")) {
+                reason="READY";
+            }
+            uint32_t rkey=__get_PRIMASK(); __disable_irq();
+            pending=0; last_cycles=0; last_control_ms=HAL_GetTick();
+            __set_PRIMASK(rkey);
+            say("EVENT IMU_RECOVERED\r\n");
         }
     }
     if(due==1U && mode==MANUAL) last_control_ms=HAL_GetTick();

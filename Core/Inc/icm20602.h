@@ -25,6 +25,7 @@ typedef struct {
 } ICM20602_t;
 bool ICM20602_Init(ICM20602_t *,I2C_HandleTypeDef *);
 bool ICM20602_Calibrate(ICM20602_t *,uint16_t samples);
+bool ICM20602_Recover(ICM20602_t *,I2C_HandleTypeDef *);
 bool ICM20602_ReadData(ICM20602_t *);
 bool ICM20602_UpdateAngle(ICM20602_t *,float dt);
 void ICM20602_SetAxis(ICM20602_t *,uint8_t axis);
