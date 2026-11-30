@@ -153,17 +153,16 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="card">
-    <h3>Preset nhanh (Theo phân tích log)</h3>
+    <h3>Preset nhanh</h3>
     <div class="row">
-      <button class="btn purple" onclick="applyFindZero()">1. Tìm ZERO (ENC=0)</button>
-      <button class="btn green" onclick="applyStdPreset()">2. Chuẩn mới (Khuyên dùng)</button>
-      <button class="btn blue" onclick="applySoftPreset()">3. Mạnh + BEMF 15 (Chịu đẩy)</button>
+      <button class="btn green" onclick="applyPpoStd()">1. PPO v3 Chuẩn (Khuyên dùng)</button>
+      <button class="btn blue" onclick="applyPpoSoft()">2. PPO v3 Dịu (BOOST 0.85)</button>
+      <button class="btn purple" onclick="applyPidLegacy()">3. PID Chuẩn cũ (MODE 0)</button>
     </div>
     <p class="hint">
-      • <b>Tìm ZERO</b>: X, ENC=0, YPID=0, PID=115/0/6, KP2=0, BEMF=0, DEAD=85, RAMP=90.<br>
-      • <b>Chuẩn mới</b>: PID=115/0/6 | KP2=2.0/2.0 | PPID=14/0.5/30 | TLIM=5/5 | BEMF=0 | YPID=0.25/0.70 | DEAD=85, RAMP=90.<br>
-      • <b>Mạnh + BEMF 15</b>: PID=115/0/6 | KP2=2.0/2.0 | PPID=14/0.5/24 | TLIM=5/5 | BEMF=15 | YPID=0.25/0.70 | DEAD=85, RAMP=90.<br>
-      <i>(Preset 2 &amp; 3 không gửi ENC 1 nên đổi live lúc đang cân bằng an toàn, không giật TREF.)</i>
+      • <b>PPO v3 Chuẩn</b>: MODE=3, ENC=1, DEAD=125, RAMP=45, BOOST=1.00, LPF=0.50.<br>
+      • <b>PPO v3 Dịu</b>: MODE=3, ENC=1, DEAD=125, RAMP=45, BOOST=0.85, LPF=0.50 (giảm giật nếu xe quá nhạy).<br>
+      • <b>PID Chuẩn cũ</b>: MODE=0, ENC=1, DEAD=85, RAMP=90 (chế độ PID dự phòng).
     </p>
   </div>
 
@@ -172,7 +171,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
     <div class="field-row">
       <label>ZERO (°)</label>
-      <input id="fZero" type="number" step="0.05" value="5.20">
+      <input id="fZero" type="number" step="0.05" value="4.50">
       <button class="btn sm" onclick="nudgeZero(-0.5)">-0.5</button>
       <button class="btn sm" onclick="nudgeZero(-0.1)">-0.1</button>
       <button class="btn sm" onclick="nudgeZero(0.1)">+0.1</button>
@@ -208,11 +207,21 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
     <div class="field-row">
       <label>DEAD</label>
-      <input id="fDead" type="number" step="5" value="85">
+      <input id="fDead" type="number" step="5" value="125">
       <button class="btn sm blue" onclick="sendCmd('DEAD '+val('fDead'))">Gửi</button>
       <label style="min-width:44px;margin-left:4px;">RAMP</label>
-      <input id="fRamp" type="number" step="5" value="90">
+      <input id="fRamp" type="number" step="5" value="45">
       <button class="btn sm blue" onclick="sendCmd('RAMP '+val('fRamp'))">Gửi</button>
+    </div>
+
+    <div class="field-row">
+      <label>PPO v3</label>
+      <label style="min-width:auto;">BOOST</label>
+      <input id="fBoost" type="number" step="0.05" value="1.00" title="0.50..1.50">
+      <button class="btn sm blue" onclick="sendCmd('BOOST '+val('fBoost'))">Gửi</button>
+      <label style="min-width:auto;margin-left:4px;">LPF</label>
+      <input id="fLpf" type="number" step="0.05" value="0.50" title="0.10..1.00">
+      <button class="btn sm blue" onclick="sendCmd('LPF '+val('fLpf'))">Gửi</button>
     </div>
 
     <div class="field-row">
@@ -417,6 +426,8 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
         }
       }
       if (f.BEMF !== undefined) document.getElementById("fBemf").value = parseFloat(f.BEMF);
+      if (f.BOOST !== undefined) document.getElementById("fBoost").value = parseFloat(f.BOOST);
+      if (f.LPF !== undefined) document.getElementById("fLpf").value = parseFloat(f.LPF);
     }
   }
 
@@ -466,14 +477,14 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
       if (idx === cmds.length - 1) batchBusy = false;
     }, idx * 90));
   }
-  function applyFindZero() {
-    sendBatch(["X", "ENC 0", "YPID 0 0", "PID 115 0 6", "KP2 0", "BEMF 0", "DEAD 85", "RAMP 90"]);
+  function applyPpoStd() {
+    sendBatch(["MODE 3", "ENC 1", "DEAD 125", "RAMP 45", "BOOST 1.00", "LPF 0.50"]);
   }
-  function applyStdPreset() {
-    sendBatch(["PID 115 0 6", "KP2 2.0 2.0", "PPID 14 0.5 30", "TLIM 5.0 5.0", "BEMF 0", "YPID 0.25 0.70", "DEAD 85", "RAMP 90"]);
+  function applyPpoSoft() {
+    sendBatch(["MODE 3", "ENC 1", "DEAD 125", "RAMP 45", "BOOST 0.85", "LPF 0.50"]);
   }
-  function applySoftPreset() {
-    sendBatch(["PID 115 0 6", "KP2 2.0 2.0", "PPID 14 0.5 24", "TLIM 5.0 5.0", "BEMF 15", "YPID 0.25 0.70", "DEAD 85", "RAMP 90"]);
+  function applyPidLegacy() {
+    sendBatch(["MODE 0", "ENC 1", "DEAD 85", "RAMP 90"]);
   }
 
   function toggleStream() {
