@@ -57,6 +57,7 @@ void BalanceController_Init(BalanceController_t *c, ICM20602_t *imu, Motor_Syste
     c->kp2_mult = DEFAULT_KP2_MULT;
     c->max_target_deg = MAX_TARGET_ANGLE_DEG;
     c->max_target_high_v_deg = MAX_TARGET_ANGLE_HIGH_V_DEG;
+    c->bemf_ff = DEFAULT_BEMF_FF;
     c->reason = "STOP";
     c->encoder_enabled = (DEFAULT_ENC_ENABLE != 0 && motor != NULL && motor->enc_ready);
     c->enc_cpr = DEFAULT_ENC_CPR;
@@ -269,11 +270,14 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
         float excess = fabsf(angle_err) - c->kp2_thresh_deg;
         extra_p = (angle_err > 0.0f ? excess : -excess) * c->pid_angle.Kp * (c->kp2_mult - 1.0f);
     }
+    float bemf_ff = (c->encoder_enabled && c->bemf_ff > 0.0f)
+                        ? clampf(c->bemf_ff * (c->v_wheel * 100.0f), -BEMF_FF_MAX_PWM, BEMF_FF_MAX_PWM)
+                        : 0.0f;
     PID_SetTarget(&c->pid_angle, 0.0f);
     float raw_pid = PID_ComputeWithDerivative(&c->pid_angle, -angle_err, tilt_rate, dt);
-    if (extra_p != 0.0f) {
+    if (extra_p != 0.0f || bemf_ff != 0.0f) {
         float unclamped = c->pid_angle.Kp * angle_err + c->pid_angle.Ki * c->pid_angle.integral +
-                          c->pid_angle.Kd * tilt_rate + extra_p;
+                          c->pid_angle.Kd * tilt_rate + extra_p + bemf_ff;
         c->output = clampf(unclamped, (float)-effective, (float)effective);
     } else {
         c->output = raw_pid;

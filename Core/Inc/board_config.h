@@ -31,16 +31,18 @@
 #define DEFAULT_PWM_LIMIT      999
 #define ABSOLUTE_PWM_LIMIT     999
 #define MANUAL_MAX_PWM         999
-#define DEFAULT_DEADBAND       125      /* Chỉnh live bằng lệnh DEAD (0..250) */
-#define MOTOR_DEADBAND_RAMP     80      /* Chỉnh live bằng lệnh RAMP (1..100) */
+#define DEFAULT_DEADBAND        85      /* Chỉnh live bằng lệnh DEAD (0..250) */
+#define MOTOR_DEADBAND_RAMP     90      /* Chỉnh live bằng lệnh RAMP (1..100) */
 
 /* ---------------- VÒNG TRONG: PD CÂN BẰNG GÓC THUẦN (200 Hz, VM = 6.0V) ---------------- */
 #define DEFAULT_KP             115.00f
 #define DEFAULT_KI               0.00f
 #define DEFAULT_KD               6.00f
 #define ANGLE_INTEGRAL_LIMIT    25.0f
-#define DEFAULT_KP2_THRESH_DEG   0.0f   /* 0 = tat KP2 mac dinh; chinh live: KP2 <nguong> <he_so> */
-#define DEFAULT_KP2_MULT         1.0f   /* He so nhan rieng cho phan P vuot nguong (1.0..4.0) */
+#define DEFAULT_KP2_THRESH_DEG   2.0f   /* Mac dinh 2.0 deg (KP2 0 de tat); chinh live: KP2 <nguong> <he_so> */
+#define DEFAULT_KP2_MULT         2.0f   /* He so nhan rieng cho phan P vuot nguong (1.0..4.0) */
+#define DEFAULT_BEMF_FF          0.0f   /* Bu Back-EMF [PWM/(cm/s)], 0 = tat mac dinh; chinh live: BEMF 0..30 */
+#define BEMF_FF_MAX_PWM        600.0f   /* Gioi han an toan phan bu Back-EMF */
 
 /* Góc cân bằng cơ học thực nghiệm (bản không dây ESP32-C6: ANG_mean = 5.17°-5.22° -> 5.20 độ) & bộ dấu chuẩn */
 #define DEFAULT_ZERO_DEG         5.20f
@@ -50,10 +52,10 @@
 
 /* ---------------- VÒNG NGOÀI: PID GIỮ VỊ TRÍ KHỐI TÂM x_ref = 0 (50 Hz) ---------------- */
 #define DEFAULT_KP_POS               14.00f
-#define DEFAULT_KI_POS                1.80f
+#define DEFAULT_KI_POS                0.50f
 #define DEFAULT_KD_POS               30.00f
 #define MAX_TARGET_ANGLE_DEG          5.0f  /* Tran theta_ref tai |v_wheel| = 0 m/s (chinh live: TLIM) */
-#define MAX_TARGET_ANGLE_HIGH_V_DEG   2.5f  /* Tran theta_ref tai |v_wheel| >= MAX_TARGET_V_REF_MPS */
+#define MAX_TARGET_ANGLE_HIGH_V_DEG   5.0f  /* Tran theta_ref tai |v_wheel| >= MAX_TARGET_V_REF_MPS */
 #define MAX_TARGET_V_REF_MPS          0.15f /* 15 cm/s: van toc giam tran chong hut luc Back-EMF */
 #define POS_I_FREEZE_TILT_DEG         3.5f  /* Dong bang Ki_pos khi |tilt| > 3.5 deg */
 #define POS_INTEGRAL_LIMIT            3.20f /* Bù lệch trọng tâm tĩnh tối đa */

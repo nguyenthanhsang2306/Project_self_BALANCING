@@ -200,12 +200,14 @@ static void test_motor_and_controller(void) {
     ICM20602_t s={.ready=true,.last_read_fresh=true,.last_sample_ms=tick,.pitch_kalman=DEFAULT_ZERO_DEG,.error="OK"};
     BalanceController_t c; BalanceController_Init(&c,&s,&m);
     assert(c.control_sign==DEFAULT_CONTROL_SIGN && c.yaw_sign==DEFAULT_YAW_SIGN);
-    assert(c.kp2_thresh_deg==0.0f && fabsf(c.kp2_mult-1.0f)<1e-6f);
-    assert(fabsf(c.max_target_deg-5.0f)<1e-6f && fabsf(c.max_target_high_v_deg-2.5f)<1e-6f);
+    assert(fabsf(c.kp2_thresh_deg-2.0f)<1e-6f && fabsf(c.kp2_mult-2.0f)<1e-6f);
+    assert(fabsf(c.max_target_deg-5.0f)<1e-6f && fabsf(c.max_target_high_v_deg-5.0f)<1e-6f);
+    assert(fabsf(c.bemf_ff)<1e-6f);
     assert(fabsf(VEL_FILTER_N-24.0f)<1e-6f && fabsf(THETA_REF_LPF_ALPHA-0.50f)<1e-6f);
     c.control_sign=1;
     c.pid_angle.Kp=0; assert(!BalanceController_Arm(&c));
     c.pid_angle.Kp=10; c.pid_angle.Ki=0; c.pid_angle.Kd=0;
+    c.kp2_thresh_deg=0.0f; c.kp2_mult=1.0f;
     c.encoder_enabled=false; c.yaw_kp=0.5f; c.yaw_kd=1.0f;
     assert(BalanceController_Arm(&c));
     s.pitch_kalman=DEFAULT_ZERO_DEG-5.0f;
@@ -255,7 +257,7 @@ static void test_motor_and_controller(void) {
     assert(fabsf(c.pid_pos.integral - saved_pos_int) < 1e-4f);
     assert(fabsf(c.theta_ref - saved_tref) < 1e-4f);
 
-    /* Velocity-derated theta_ref limit: 5.0 deg at v_wheel=0 -> 2.5 deg at |v_wheel|>=0.15 m/s */
+    /* Velocity-derated theta_ref limit: default 5.0 5.0 keeps 5.0 deg at high v; setting 2.5 derates at >=0.15 m/s */
     BalanceController_SetPositionLoop(&c, false); BalanceController_SetPositionLoop(&c, true);
     s.pitch_kalman=DEFAULT_ZERO_DEG;
     mock_tim2.CNT+=3800; mock_tim3.CNT+=3800; Motor_ReadEncoders(&m);
@@ -267,7 +269,16 @@ static void test_motor_and_controller(void) {
         mock_tim2.CNT+=25; mock_tim3.CNT+=25; Motor_ReadEncoders(&m);
         assert(BalanceController_Update(&c,.005f));
     }
+    assert(fabsf(fabsf(c.theta_ref)-5.0f)<0.05f && (c.sat_flags & CTRL_SAT_THETA_REF));
+    c.max_target_high_v_deg=2.5f;
+    BalanceController_SetPositionLoop(&c, false); BalanceController_SetPositionLoop(&c, true);
+    for(int k=0;k<16;k++) {
+        tick+=5; s.last_sample_ms=tick;
+        mock_tim2.CNT+=25; mock_tim3.CNT+=25; Motor_ReadEncoders(&m);
+        assert(BalanceController_Update(&c,.005f));
+    }
     assert(fabsf(fabsf(c.theta_ref)-2.5f)<0.05f && (c.sat_flags & CTRL_SAT_THETA_REF));
+    c.max_target_high_v_deg=MAX_TARGET_ANGLE_HIGH_V_DEG;
 
     /* Ki_pos freeze when |tilt| > POS_I_FREEZE_TILT_DEG (3.5 deg), resumes when <= 3.5 deg */
     BalanceController_SetPositionLoop(&c, false); BalanceController_SetPositionLoop(&c, true);
@@ -279,6 +290,34 @@ static void test_motor_and_controller(void) {
     s.pitch_kalman=DEFAULT_ZERO_DEG-1.0f;
     for(int k=0;k<8;k++) { tick+=5; s.last_sample_ms=tick; assert(BalanceController_Update(&c,.005f)); }
     assert(c.pid_pos.integral<0.999f);
+
+    /* Back-EMF feedforward: proportional to v_wheel, clamped to BEMF_FF_MAX_PWM, disabled when ENC=0 */
+    PID_Init(&c.pid_angle, 0.0f, 0.0f, 0.0f, -300.0f, 300.0f, ANGLE_INTEGRAL_LIMIT);
+    PID_Init(&c.pid_pos, 0.0f, 0.0f, 0.0f, -5.0f, 5.0f, POS_INTEGRAL_LIMIT);
+    s.pitch_kalman=DEFAULT_ZERO_DEG; c.yaw_kp=0.0f; c.yaw_kd=0.0f;
+    BalanceController_SetPositionLoop(&c, false); BalanceController_SetPositionLoop(&c, true);
+    for(int k=0;k<16;k++) {
+        tick+=5; s.last_sample_ms=tick;
+        mock_tim2.CNT+=10; mock_tim3.CNT+=10; Motor_ReadEncoders(&m);
+        assert(BalanceController_Update(&c,.005f));
+    }
+    assert(c.v_wheel > 0.05f && fabsf(c.output) < 1e-4f); /* bemf_ff = 0 */
+    c.bemf_ff = 15.0f;
+    assert(BalanceController_Update(&c,.005f));
+    float expected_pos_bemf = fminf(15.0f * c.v_wheel * 100.0f, BEMF_FF_MAX_PWM);
+    if(expected_pos_bemf > (float)(m.limit - m.deadband)) expected_pos_bemf = (float)(m.limit - m.deadband);
+    assert(expected_pos_bemf > 5.0f && fabsf(c.output - expected_pos_bemf) < 0.1f);
+    BalanceController_SetPositionLoop(&c, false); BalanceController_SetPositionLoop(&c, true);
+    for(int k=0;k<16;k++) {
+        tick+=5; s.last_sample_ms=tick;
+        mock_tim2.CNT-=10; mock_tim3.CNT-=10; Motor_ReadEncoders(&m);
+        assert(BalanceController_Update(&c,.005f));
+    }
+    assert(c.v_wheel < -0.05f && c.output < -5.0f);
+    BalanceController_SetPositionLoop(&c, false);
+    assert(BalanceController_Update(&c,.005f));
+    assert(fabsf(c.output) < 1e-4f);
+    c.bemf_ff = 0.0f;
 
     tick+=IMU_MAX_AGE_MS+5U; /* > IMU_MAX_AGE_MS */
     assert(!BalanceController_Update(&c,.005f)); assert(!m.enabled);
@@ -308,10 +347,11 @@ static void test_app(void) {
     send("STATUS\r"); assert(output_size>quiet_size);
     assert(strstr(serial_output,"WHO=0x12"));
     assert(strstr(serial_output,"ZERO=5.2000"));
-    assert(strstr(serial_output,"DEAD=125 RAMP=80"));
-    assert(strstr(serial_output,"PPID=14.0000,1.8000,30.0000"));
+    assert(strstr(serial_output,"DEAD=85 RAMP=90"));
+    assert(strstr(serial_output,"PPID=14.0000,0.5000,30.0000"));
     assert(strstr(serial_output,"YPID=0.2500,0.7000"));
     assert(strstr(serial_output,"YSIGN=-1"));
+    assert(strstr(serial_output,"CTRL KP2=2.00,2.00 TLIM=5.00,5.00 BEMF=0.00")!=NULL);
     send("LOG 1\r");
     quiet_size=output_size;
     for(int j=0;j<50;j++) step();
@@ -369,6 +409,15 @@ static void test_app(void) {
     send("TLIM 4.0\r");
     assert(fabsf(controller.max_target_deg-4.0f)<0.01f && fabsf(controller.max_target_high_v_deg-4.0f)<0.01f);
     err_start=output_size; send("TLIM 4.0 5.0\r"); assert(strstr(serial_output+err_start,"ERR")!=NULL);
+
+    /* Live BEMF command + validation */
+    send("BEMF 15.5\r");
+    assert(fabsf(controller.bemf_ff-15.5f)<0.01f);
+    assert(strstr(serial_output,"BEMF=15.50")!=NULL);
+    send("BEMF 0\r");
+    assert(controller.bemf_ff==0.0f);
+    err_start=output_size; send("BEMF -1\r"); assert(strstr(serial_output+err_start,"ERR")!=NULL);
+    err_start=output_size; send("BEMF 35\r"); assert(strstr(serial_output+err_start,"ERR")!=NULL);
 
     /* Live PPID, YPID, RAMP, ZERO, SETZERO, and sign commands while stopped */
     send("PPID 3.0 0.4 4.0\r");

@@ -156,13 +156,13 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
     <h3>Preset nhanh (Theo phân tích log)</h3>
     <div class="row">
       <button class="btn purple" onclick="applyFindZero()">1. Tìm ZERO (ENC=0)</button>
-      <button class="btn green" onclick="applyStdPreset()">2. Chuẩn kỷ lục (Khuyên dùng)</button>
-      <button class="btn blue" onclick="applySoftPreset()">3. Êm / Mềm (09:29)</button>
+      <button class="btn green" onclick="applyStdPreset()">2. Chuẩn mới (Khuyên dùng)</button>
+      <button class="btn blue" onclick="applySoftPreset()">3. Mạnh + BEMF 15 (Chịu đẩy)</button>
     </div>
     <p class="hint">
-      • <b>Tìm ZERO</b>: X, ENC=0, YPID=0, PID=115/0/6, DEAD=125, RAMP=80.<br>
-      • <b>Chuẩn kỷ lục</b>: PID=115/0/6 | PPID=14/1.8/30 | YPID=0.25/0.70 | DEAD=125, RAMP=80.<br>
-      • <b>Êm / Mềm (09:29)</b>: PID=115/0/5.5 | PPID=10/1.0/24 | YPID=0.25/0.75 | DEAD=125, RAMP=80.<br>
+      • <b>Tìm ZERO</b>: X, ENC=0, YPID=0, PID=115/0/6, KP2=0, BEMF=0, DEAD=85, RAMP=90.<br>
+      • <b>Chuẩn mới</b>: PID=115/0/6 | KP2=2.0/2.0 | PPID=14/0.5/30 | TLIM=5/5 | BEMF=0 | YPID=0.25/0.70 | DEAD=85, RAMP=90.<br>
+      • <b>Mạnh + BEMF 15</b>: PID=115/0/6 | KP2=2.0/2.0 | PPID=14/0.5/24 | TLIM=5/5 | BEMF=15 | YPID=0.25/0.70 | DEAD=85, RAMP=90.<br>
       <i>(Preset 2 &amp; 3 không gửi ENC 1 nên đổi live lúc đang cân bằng an toàn, không giật TREF.)</i>
     </p>
   </div>
@@ -191,7 +191,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
     <div class="field-row">
       <label>PPID</label>
       <input id="fPKp" type="number" step="0.5" value="14.0" title="Kp_pos">
-      <input id="fPKi" type="number" step="0.1" value="1.8" title="Ki_pos">
+      <input id="fPKi" type="number" step="0.1" value="0.5" title="Ki_pos">
       <input id="fPKd" type="number" step="0.5" value="30.0" title="Kd_pos">
       <button class="btn sm blue" onclick="sendPPid()">Gửi PPID</button>
     </div>
@@ -208,11 +208,33 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
     <div class="field-row">
       <label>DEAD</label>
-      <input id="fDead" type="number" step="5" value="125">
+      <input id="fDead" type="number" step="5" value="85">
       <button class="btn sm blue" onclick="sendCmd('DEAD '+val('fDead'))">Gửi</button>
       <label style="min-width:44px;margin-left:4px;">RAMP</label>
-      <input id="fRamp" type="number" step="5" value="80">
+      <input id="fRamp" type="number" step="5" value="90">
       <button class="btn sm blue" onclick="sendCmd('RAMP '+val('fRamp'))">Gửi</button>
+    </div>
+
+    <div class="field-row">
+      <label>KP2</label>
+      <input id="fKp2Thr" type="number" step="0.5" value="2.0" title="Ngưỡng (°), 0=tắt">
+      <input id="fKp2Mult" type="number" step="0.2" value="2.0" title="Hệ số nhân (1..4)">
+      <button class="btn sm blue" onclick="sendKp2()">Gửi KP2</button>
+      <button class="btn sm" onclick="sendCmd('KP2 0')">Tắt</button>
+    </div>
+
+    <div class="field-row">
+      <label>TLIM (°)</label>
+      <input id="fTlim0" type="number" step="0.5" value="5.0" title="Trần đứng yên (0.5..10)">
+      <input id="fTlim15" type="number" step="0.5" value="5.0" title="Trần ở 15cm/s (0.5..d0)">
+      <button class="btn sm blue" onclick="sendTlim()">Gửi TLIM</button>
+    </div>
+
+    <div class="field-row">
+      <label>BEMF</label>
+      <input id="fBemf" type="number" step="1" value="0" title="Bù Back-EMF 0..30 PWM/(cm/s)">
+      <button class="btn sm blue" onclick="sendBemf()">Gửi BEMF</button>
+      <button class="btn sm" onclick="sendCmd('BEMF 0')">Tắt</button>
     </div>
 
     <div class="field-row">
@@ -378,6 +400,23 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
       if (f.ZERO !== undefined) document.getElementById("fZero").value = parseFloat(f.ZERO);
       if (f.DEAD !== undefined) document.getElementById("fDead").value = parseInt(f.DEAD, 10);
       if (f.RAMP !== undefined) document.getElementById("fRamp").value = parseInt(f.RAMP, 10);
+    } else if (line.startsWith("CTRL ")) {
+      const f = parseFields(line);
+      if (f.KP2) {
+        const p = f.KP2.split(",");
+        if (p.length === 2) {
+          document.getElementById("fKp2Thr").value = parseFloat(p[0]);
+          document.getElementById("fKp2Mult").value = parseFloat(p[1]);
+        }
+      }
+      if (f.TLIM) {
+        const p = f.TLIM.split(",");
+        if (p.length === 2) {
+          document.getElementById("fTlim0").value = parseFloat(p[0]);
+          document.getElementById("fTlim15").value = parseFloat(p[1]);
+        }
+      }
+      if (f.BEMF !== undefined) document.getElementById("fBemf").value = parseFloat(f.BEMF);
     }
   }
 
@@ -404,6 +443,13 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   function sendPid() { sendCmd("PID " + val("fKp") + " " + val("fKi") + " " + val("fKd")); }
   function sendPPid() { sendCmd("PPID " + val("fPKp") + " " + val("fPKi") + " " + val("fPKd")); }
   function sendYPid() { sendCmd("YPID " + val("fYKp") + " " + val("fYKd")); }
+  function sendKp2() {
+    const thr = parseFloat(val("fKp2Thr"));
+    if (thr === 0) sendCmd("KP2 0");
+    else sendCmd("KP2 " + val("fKp2Thr") + " " + val("fKp2Mult"));
+  }
+  function sendTlim() { sendCmd("TLIM " + val("fTlim0") + " " + val("fTlim15")); }
+  function sendBemf() { sendCmd("BEMF " + val("fBemf")); }
   function sendRaw() {
     const el = document.getElementById("fRaw");
     const c = el.value.trim();
@@ -421,13 +467,13 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
     }, idx * 90));
   }
   function applyFindZero() {
-    sendBatch(["X", "ENC 0", "YPID 0 0", "PID 115 0 6", "DEAD 125", "RAMP 80"]);
+    sendBatch(["X", "ENC 0", "YPID 0 0", "PID 115 0 6", "KP2 0", "BEMF 0", "DEAD 85", "RAMP 90"]);
   }
   function applyStdPreset() {
-    sendBatch(["PID 115 0 6", "PPID 14 1.8 30", "YPID 0.25 0.70", "DEAD 125", "RAMP 80"]);
+    sendBatch(["PID 115 0 6", "KP2 2.0 2.0", "PPID 14 0.5 30", "TLIM 5.0 5.0", "BEMF 0", "YPID 0.25 0.70", "DEAD 85", "RAMP 90"]);
   }
   function applySoftPreset() {
-    sendBatch(["PID 115 0 5.5", "PPID 10 1.0 24", "YPID 0.25 0.75", "DEAD 125", "RAMP 80"]);
+    sendBatch(["PID 115 0 6", "KP2 2.0 2.0", "PPID 14 0.5 24", "TLIM 5.0 5.0", "BEMF 15", "YPID 0.25 0.70", "DEAD 85", "RAMP 90"]);
   }
 
   function toggleStream() {

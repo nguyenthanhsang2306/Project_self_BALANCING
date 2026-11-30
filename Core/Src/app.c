@@ -180,12 +180,13 @@ static void status(bool settings) {
                  motor_sys.enc_left_sign,motor_sys.enc_right_sign,(unsigned)controller.encoder_enabled,
                  imu.address>>1,imu.whoami);
         say(text);
-        char k2t[16],k2m[16],mt0[16],mt1[16];
+        char k2t[16],k2m[16],mt0[16],mt1[16],bm[16];
         number(k2t,sizeof(k2t),controller.kp2_thresh_deg);
         number(k2m,sizeof(k2m),controller.kp2_mult);
         number(mt0,sizeof(mt0),controller.max_target_deg);
         number(mt1,sizeof(mt1),controller.max_target_high_v_deg);
-        snprintf(text,sizeof(text),"CTRL KP2=%s,%s TLIM=%s,%s\r\n",k2t,k2m,mt0,mt1);
+        number(bm,sizeof(bm),controller.bemf_ff);
+        snprintf(text,sizeof(text),"CTRL KP2=%s,%s TLIM=%s,%s BEMF=%s\r\n",k2t,k2m,mt0,mt1,bm);
         say(text);
     }
 }
@@ -258,7 +259,7 @@ static void execute(char *line) {
         say(PROTOCOL_GREETING);
         say("X stop. C calib. STATUS report. DIAG PWM. ARM balance. SETZERO capture tilt.\r\n");
         say("M a b: motor test -999..999 (2s). LOG 0/1/2/3: quiet/5Hz/50Hz/100Hz.\r\n");
-        say("Live: PID kp ki kd; KP2 thr mult; PPID kp ki kd; TLIM d0 [d15]; YPID kp kd; ZERO deg; LIMIT; DEAD; RAMP; ENC 0/1; CPR n.\r\n");
+        say("Live: PID kp ki kd; KP2 thr mult; PPID kp ki kd; TLIM d0 [d15]; BEMF k; YPID kp kd; ZERO deg; LIMIT; DEAD; RAMP; ENC 0/1; CPR n.\r\n");
         say("Stopped: DIR a b; SIGN +1/-1; EDIR a b; YSIGN +1/-1; AXIS 0(X)/1(Y).\r\n");
         say("Settings RAM only: copy chosen values into board_config.h.\r\n"); return;
     }
@@ -373,6 +374,9 @@ static void execute(char *line) {
                (count==3 && v[0]>=0.5f && v[0]<=10.0f && v[1]>=0.5f && v[1]<=v[0]))) {
         controller.max_target_deg=v[0];
         controller.max_target_high_v_deg=(count==3)?v[1]:v[0];
+        ok=true;
+    } else if(!strcmp(token[0],"BEMF") && count==2 && v[0]>=0.0f && v[0]<=30.0f) {
+        controller.bemf_ff=v[0];
         ok=true;
     }
     __set_PRIMASK(key);

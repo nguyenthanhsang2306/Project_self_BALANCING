@@ -29,6 +29,7 @@ typedef struct {
     float kp2_mult;             /* Hệ số nhân riêng phần P vượt ngưỡng (1.0..4.0) */
     float max_target_deg;       /* Trần theta_ref tại |v_wheel| = 0 m/s [độ] */
     float max_target_high_v_deg;/* Trần theta_ref tại |v_wheel| >= 15 cm/s [độ] */
+    float bemf_ff;              /* Bu Back-EMF [PWM/(cm/s)], 0 = tat */
     int8_t control_sign, yaw_sign;
     bool armed;
     bool fall_waiting;
