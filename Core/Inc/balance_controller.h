@@ -44,6 +44,13 @@ typedef struct {
     uint16_t enc_loss_r_ticks;  /* Bộ đếm mất xung bất đối xứng kênh phải */
     uint16_t motor_stall_ticks; /* Bộ đếm kẹt đối xứng cả 2 bánh */
     uint16_t sat_ticks;         /* Bộ đếm bão hòa đầu ra vòng góc liên tục (200 Hz) để cắt RUNAWAY_SAT */
+    bool arm_waiting;           /* Đã ARM nhưng chờ xe dựng gần ZERO mới cấp lực (PWM = 0) */
+    uint8_t engage_ticks;       /* Số chu kỳ 200 Hz liên tục nằm trong vùng bắt cân bằng */
+    uint16_t softstart_ticks;   /* Đếm chu kỳ khởi động mềm sau khi bắt cân bằng */
+    uint8_t stall_grace;        /* Số chu kỳ 50 Hz còn lại bỏ qua giám sát kẹt */
+    bool stall_break;           /* Trong chu kỳ 50 Hz vừa qua PWM có tụt dưới ngưỡng / đảo chiều */
+    int8_t stall_sign_l;        /* Dấu PWM trái chu kỳ 200 Hz trước */
+    int8_t stall_sign_r;        /* Dấu PWM phải chu kỳ 200 Hz trước */
     int32_t enc_prev_l_total;
     int32_t enc_prev_r_total;
     int16_t last_pwm_left;      /* PWM đặt cho bánh trái (trước deadband) để giám sát encoder */

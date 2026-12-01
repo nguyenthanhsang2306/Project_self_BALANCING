@@ -51,6 +51,9 @@ static void reset_position(BalanceController_t *c) {
     c->enc_loss_r_ticks = 0U;
     c->motor_stall_ticks = 0U;
     c->sat_ticks = 0U;
+    c->stall_break = true;
+    c->stall_sign_l = 0;
+    c->stall_sign_r = 0;
     c->enc_prev_l_total = 0;
     c->enc_prev_r_total = 0;
     if (c->imu != NULL) {
@@ -241,6 +244,8 @@ void BalanceController_EmergencyStop(BalanceController_t *c, const char *reason)
     bool ms = c->motor_stalled;
     Motor_Stop(c->motor);
     c->armed = false;
+    c->arm_waiting = false;
+    c->engage_ticks = 0U;
     c->fault_latched = true;    /* Chốt an toàn: yêu cầu lệnh ARM tường minh & đủ điều kiện mới mở lại */
     c->output = 0.0f;
     c->sat_flags = 0U;
@@ -290,19 +295,24 @@ bool BalanceController_Arm(BalanceController_t *c) {
         c->reason = "ARM_TILT";
         return false;
     }
-    if (fabsf(c->imu->gyro_rate_pitch) > ARM_MAX_RATE_DPS) {
-        Motor_Stop(c->motor);
-        c->reason = "ARM_RATE";
-        return false;
-    }
+    /* Không từ chối ARM vì tay đang lắc/giữ xe: vào ARM_WAIT (PWM = 0),
+     * chỉ cấp lực khi xe được dựng gần ZERO và đứng yên đủ 100 ms. */
 
     c->encoder_enabled = (DEFAULT_ENC_ENABLE != 0 && c->motor->enc_ready);
     PID_Reset(&c->pid_angle);
     reset_position(c);
     clear_motion(c);
     c->sat_flags = 0U;
+    c->output = 0.0f;
+    c->arm_waiting = true;
+    c->engage_ticks = 0U;
+    c->softstart_ticks = 0U;
+    c->stall_grace = 0U;
     c->armed = Motor_Enable(c->motor);
-    c->reason = c->armed ? "BALANCE" : "PWM_ERROR";
+    if (c->armed) {
+        (void)Motor_SetSpeed(c->motor, 0, 0);
+    }
+    c->reason = c->armed ? "ARM_WAIT" : "PWM_ERROR";
     return c->armed;
 }
 
@@ -353,7 +363,15 @@ static bool position_and_motion_loop(BalanceController_t *c, float dtp) {
         c->enc_loss_r_ticks = 0U;
     }
 
-    if (abs_pwm_l >= MOTOR_STALL_PWM_THRESH && abs_pwm_r >= MOTOR_STALL_PWM_THRESH && dl < 2 && dr < 2) {
+    /* Kẹt cả 2 bánh: PWM >= ngưỡng liên tục + cùng chiều ở mọi chu kỳ 200 Hz (stall_break = false)
+     * và cả 2 encoder không nhích; bỏ qua 0.5 s đầu sau khi bắt cân bằng. */
+    bool stall_cond = !c->stall_break && abs_pwm_l >= MOTOR_STALL_PWM_THRESH &&
+                      abs_pwm_r >= MOTOR_STALL_PWM_THRESH && dl < 2 && dr < 2;
+    c->stall_break = false;
+    if (c->stall_grace > 0U) {
+        c->stall_grace--;
+        c->motor_stall_ticks = 0U;
+    } else if (stall_cond) {
         if (++c->motor_stall_ticks >= MOTOR_STALL_TICKS) {
             if (!c->enc_left_active && !c->enc_right_active) {
                 c->enc_no_signal = true;
@@ -431,10 +449,18 @@ static bool position_and_motion_loop(BalanceController_t *c, float dtp) {
     bool step_moving = (fabsf(c->x_target - c->x_ref) > 0.004f) || (fabsf(c->v_ref) > 0.005f);
     c->was_moving = step_moving;
     c->vel_integral = 0.0f;
-    c->brake_ticks = 0U;
+    if (step_moving) {
+        c->brake_ticks = 40U; /* Giữ biên góc êm tối đa 0.8s sau khi kết thúc ramp để phanh không giật -5° */
+    } else if (c->brake_ticks > 0U) {
+        if (fabsf(c->v) <= MOTION_BRAKE_VEL_MPS) {
+            c->brake_ticks = 0U;
+        } else {
+            c->brake_ticks--;
+        }
+    }
 
     /* PID giữ vị trí khối tâm bám x_ref (đóng băng Ki_pos khi |tilt| > POS_I_FREEZE_TILT_DEG) */
-    float tlim = step_moving ? MOTION_STEP_TILT_MAX_DEG : MAX_TARGET_ANGLE_DEG;
+    float tlim = (step_moving || c->brake_ticks > 0U) ? MOTION_STEP_TILT_MAX_DEG : MAX_TARGET_ANGLE_DEG;
     c->pid_pos.out_min = -tlim;
     c->pid_pos.out_max = tlim;
     PID_SetTarget(&c->pid_pos, c->x_ref);
@@ -480,6 +506,37 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
     if (tilt_err > FALL_ANGLE_DEG) {
         BalanceController_EmergencyStop(c, "FALL_LATCH");
         return false;
+    }
+
+    /* === 1b. ARM_WAIT: đã ARM nhưng chỉ cấp lực khi xe dựng gần ZERO & đứng yên 100 ms === */
+    if (c->arm_waiting) {
+        if (tilt_err <= ARM_ENGAGE_DEG && fabsf(tilt_rate) <= ARM_ENGAGE_RATE_DPS) {
+            if (c->engage_ticks < 255U) c->engage_ticks++;
+        } else {
+            c->engage_ticks = 0U;
+        }
+        if (c->engage_ticks >= ARM_ENGAGE_HOLD_TICKS) {
+            c->arm_waiting = false;
+            c->engage_ticks = 0U;
+            c->softstart_ticks = 0U;
+            PID_Reset(&c->pid_angle);
+            reset_position(c);
+            clear_motion(c);
+            c->stall_grace = MOTOR_STALL_GRACE_TICKS;
+            ICM20602_SetLinearAccel(c->imu, 0.0f);
+            /* rơi xuống chạy cân bằng ngay trong chu kỳ này */
+        } else {
+            PID_Reset(&c->pid_angle);
+            reset_position(c);
+            clear_motion(c);
+            c->output = 0.0f;
+            c->reason = "ARM_WAIT";
+            if (!Motor_SetSpeed(c->motor, 0, 0)) {
+                BalanceController_EmergencyStop(c, "MOTOR_CUT");
+                return false;
+            }
+            return true;
+        }
     }
 
     /* Tự mở chốt giữ nút phòng khi mất byte nhả phím ('v'/'c') */
@@ -548,6 +605,14 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
         c->output = clampf(unclamped, (float)-effective, (float)effective);
     } else {
         c->output = raw_pid;
+    }
+    /* Khởi động mềm 0.3 s sau khi bắt cân bằng: giới hạn PWM tăng dần 50% -> 100% */
+    if (c->softstart_ticks < SOFTSTART_TICKS) {
+        float s = SOFTSTART_MIN_SCALE +
+                  (1.0f - SOFTSTART_MIN_SCALE) * ((float)c->softstart_ticks / (float)SOFTSTART_TICKS);
+        float lim = s * (float)effective;
+        c->output = clampf(c->output, -lim, lim);
+        c->softstart_ticks++;
     }
     /* Bù Back-EMF theo vận tốc bánh thực đã lọc + vùng chết 3 cm/s:
      * - Đứng yên (|v_wheel| <= 3 cm/s) -> 0 tuyệt đối (không gây rung nền).
@@ -657,6 +722,17 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
     int16_t ff_pwm    = (int16_t)lroundf(c->emf_ff_pwm);
     c->last_pwm_left = pwm_left;
     c->last_pwm_right = pwm_right;
+    {
+        /* Theo dõi 200 Hz: chỉ coi là "đẩy liên tục" nếu PWM luôn >= ngưỡng và không đảo chiều */
+        int8_t sl = (int8_t)((pwm_left > 0) - (pwm_left < 0));
+        int8_t sr = (int8_t)((pwm_right > 0) - (pwm_right < 0));
+        if (abs_i32(pwm_left) < MOTOR_STALL_PWM_THRESH || abs_i32(pwm_right) < MOTOR_STALL_PWM_THRESH ||
+            sl != c->stall_sign_l || sr != c->stall_sign_r) {
+            c->stall_break = true;
+        }
+        c->stall_sign_l = sl;
+        c->stall_sign_r = sr;
+    }
     if (!Motor_SetSpeedWithFeedforward(c->motor, pwm_left, pwm_right, ff_pwm)) {
         BalanceController_EmergencyStop(c, "MOTOR_CUT");
         return false;

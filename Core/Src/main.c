@@ -581,7 +581,12 @@ int main(void)
                       ((controller.last_cmd == 'W' || controller.last_cmd == 'S' ||
                         controller.last_cmd == 'A' || controller.last_cmd == 'D') ||
                        (last_cmd_blink_ms != 0U && (HAL_GetTick() - last_cmd_blink_ms < 120U)));
-    if (cmd_active)
+    if (controller.armed && !controller.fault_latched && controller.arm_waiting)
+    {
+      /* ARM_WAIT: nháy 200 ms -> dựng xe gần ZERO và buông tay để bắt đầu cân bằng */
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, ((HAL_GetTick() / 200U) & 1U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    }
+    else if (cmd_active)
     {
       HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, ((HAL_GetTick() / 40U) & 1U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
     }

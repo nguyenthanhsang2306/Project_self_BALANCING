@@ -53,11 +53,18 @@
 
 /* Góc an toàn (Fail-Safe nghiêm ngặt — KHÔNG tự ARM sau reset/ngã):
  * - Khởi động / Calib / bấm B1 -> luôn giữ DISARMED (PWM=0, STBY=LOW)
- * - Chỉ ARM khi có lệnh 'r' tường minh AND |tilt| <= 15° AND |rate| <= 80 dps AND IMU mới
+ * - Lệnh 'r' tường minh + IMU mới + |tilt| <= 30° -> ARMED nhưng vào ARM_WAIT (PWM = 0)
+ * - ARM_WAIT: chỉ cấp lực khi xe dựng gần ZERO (|tilt| <= ARM_ENGAGE_DEG, |rate| <= ARM_ENGAGE_RATE_DPS)
+ *   liên tục ARM_ENGAGE_HOLD_TICKS -> BALANCE (tránh cấp PWM bão hòa khi tay còn giữ xe lệch)
  * - Nghiêng > 35° (FALL_ANGLE_DEG) -> PWM=0, STBY=LOW, chốt lỗi FALL_LATCH (không tự chạy lại) */
-#define ARM_MAX_ANGLE_DEG      15.0f
+#define ARM_MAX_ANGLE_DEG      30.0f
 #define ARM_MAX_RATE_DPS       80.0f
 #define FALL_ANGLE_DEG         35.0f
+#define ARM_ENGAGE_DEG          2.0f   /* Lệch ZERO tối đa để bắt đầu cấp lực */
+#define ARM_ENGAGE_RATE_DPS    40.0f   /* Tốc độ nghiêng tối đa để bắt đầu cấp lực */
+#define ARM_ENGAGE_HOLD_TICKS  20U     /* 20 x 5 ms = 100 ms ổn định trong vùng bắt */
+#define SOFTSTART_TICKS        60U     /* 60 x 5 ms = 0.30 s nới dần giới hạn PWM sau khi bắt */
+#define SOFTSTART_MIN_SCALE     0.5f   /* Giới hạn PWM ban đầu = 50% effective */
 
 /* Công suất & Bù vùng chết động cơ (TIM1 ARR = 999 -> 10 kHz, VM ổn áp 6.0V)
  * - DEFAULT_DEADBAND = 105, MOTOR_DEADBAND_RAMP = 90: đã kiểm chứng trên Project_self_tuning,
@@ -80,11 +87,11 @@
 #define DEFAULT_KP2_THRESH_DEG  2.0f   /* Tang Kp vung 2 khi |angle_err| > 2.0 deg (muot tai nguong) */
 #define DEFAULT_KP2_MULT        2.0f   /* He so nhan rieng phan P vuot nguong */
 
-/* Góc cân bằng cơ học mục tiêu (cập nhật 5.60° cho vị trí pin hiện tại, giảm tải tích phân đứng yên ↔ chạy).
+/* Góc cân bằng cơ học mục tiêu (cập nhật 4.90° khớp đúng góc đứng yên thực tế từ log ~4.9°, giúp thRef quanh 0°).
  * Khóa giữ DEFAULT_ZERO_DEG khi bấm B1 để tránh ghi đè nhầm khi cầm nghiêng nhấn nút.
  * Quy ước chiều dương (+x, +enc, +theta_ref, phím W) = chiều TIẾN thực tế của xe
  * (đồng nhất dấu cả 5 hệ số để bảo toàn 100% chiều vòng cân bằng đã ổn định). */
-#define DEFAULT_ZERO_DEG        5.60f
+#define DEFAULT_ZERO_DEG        4.90f
 #define B1_CAPTURE_ZERO_ENABLE  0
 #define B1_ZERO_CAPTURE_DEG     8.0f
 #define DEFAULT_CONTROL_SIGN   -1
@@ -119,15 +126,15 @@
 #define MOTION_SPEED_FAST       0.16f  /* Mức 3: Nhanh tối đa an toàn cho GA12-N20 @ 6.0V */
 #define MOTION_SPEED_MAX        0.16f
 #define MOTION_STEP_MODE_ENABLE    1      /* 1 = Nhấp từng bước chống tràn (giữ nút không chạy thêm) */
-#define MOTION_STEP_DIST_SLOW_M    0.10f  /* Mức 1: mỗi lần nhấp W/S đi 10 cm */
-#define MOTION_STEP_DIST_MED_M     0.15f  /* Mức 2 (mặc định): mỗi lần nhấp W/S đi 15 cm */
-#define MOTION_STEP_DIST_FAST_M    0.25f  /* Mức 3: mỗi lần nhấp W/S đi 25 cm */
-#define MOTION_STEP_RAMP_SLOW_MPS  0.14f  /* Tốc độ kéo x_ref mức 1 [m/s] */
-#define MOTION_STEP_RAMP_MED_MPS   0.18f  /* Tốc độ kéo x_ref mức 2 [m/s] */
-#define MOTION_STEP_RAMP_FAST_MPS  0.22f  /* Tốc độ kéo x_ref mức 3 [m/s] */
-#define MOTION_STEP_MAX_LEAD_M     0.30f  /* Chống tràn hàng đợi: |x_target - x_com| <= 30 cm */
-#define MOTION_STEP_VFF_RATIO      0.30f  /* Tỉ lệ feedforward v_ref nhẹ trong Kd_pos (êm & nhanh) */
-#define MOTION_STEP_TILT_MAX_DEG   4.0f   /* Biên theta_ref khi thực hiện bước vị trí [độ] */
+#define MOTION_STEP_DIST_SLOW_M    0.08f  /* Mức 1: mỗi lần nhấp W/S đi 8 cm */
+#define MOTION_STEP_DIST_MED_M     0.12f  /* Mức 2 (mặc định): mỗi lần nhấp W/S đi 12 cm */
+#define MOTION_STEP_DIST_FAST_M    0.16f  /* Mức 3: mỗi lần nhấp W/S đi 16 cm */
+#define MOTION_STEP_RAMP_SLOW_MPS  0.08f  /* Tốc độ kéo x_ref mức 1 [m/s] (<60% trần motor 6V) */
+#define MOTION_STEP_RAMP_MED_MPS   0.11f  /* Tốc độ kéo x_ref mức 2 [m/s] */
+#define MOTION_STEP_RAMP_FAST_MPS  0.14f  /* Tốc độ kéo x_ref mức 3 [m/s] */
+#define MOTION_STEP_MAX_LEAD_M     0.20f  /* Chống tràn hàng đợi: |x_target - x_com| <= 20 cm */
+#define MOTION_STEP_VFF_RATIO      0.15f  /* Tỉ lệ feedforward v_ref nhẹ trong Kd_pos (giảm hất mũi) */
+#define MOTION_STEP_TILT_MAX_DEG   2.5f   /* Biên theta_ref khi thực hiện & phanh bước vị trí [độ] */
 #define MOTION_STEP_COOLDOWN_MS    300U   /* Chống dội/spam phím giữa 2 lần nhấp [ms] */
 #define MOTION_BTN_RELEASE_MS      320U   /* Tự mở chốt giữ nếu mất gói nhả nút 'v'/'c' [ms] */
 #define MOTION_STEP_YAW_SLOW_DEG   30.0f  /* Mức 1: mỗi lần nhấp A/D xoay 30° */
@@ -147,7 +154,7 @@
 #define MOTION_TILT_MAX_DEG     3.2f   /* Biên góc nghiêng mục tiêu khi chạy có encoder [độ] (chừa headroom phanh) */
 #define MOTION_NOENC_TILT_DEG   4.5f   /* Góc nghiêng mục tiêu dự phòng khi chưa có xung encoder [độ] */
 #define MOTION_EMF_FF_PWM_PER_MPS 2500.0f /* Bù Back-EMF theo v_wheel lọc mượt sau vùng chết 3 cm/s [PWM/(m/s)] */
-#define MOTION_EMF_FF_MAX_PWM    500.0f   /* Trần bù back-EMF [PWM] để luôn giữ headroom cho vòng góc */
+#define MOTION_EMF_FF_MAX_PWM    350.0f   /* Trần bù back-EMF [PWM] để luôn giữ headroom cho vòng góc */
 #define MOTION_EMF_FF_ALPHA        0.18f  /* Hệ số lọc thông thấp vận tốc bánh 200 Hz cho feedforward (tau ~25 ms) */
 #define MOTION_EMF_FF_DEADZONE_MPS 0.03f  /* Vùng chết 3 cm/s: =0 tuyệt đối khi đứng yên, bù mượt khi chạy/phanh */
 #define MOTION_CMD_TIMEOUT_MS   500U   /* Tự trả tốc độ về 0 nếu mất lệnh > 500ms */
@@ -178,6 +185,9 @@
 #define ENC_LOSS_TICKS          20U     /* 20 tick @ 50Hz = 0.40s mất xung 1 kênh khi bánh kia vẫn quay -> ENC_LOSS */
 #define MOTOR_STALL_PWM_THRESH 420      /* Ngưỡng PWM cao (~550 sau deadband) giám sát kẹt cả 2 bánh */
 #define MOTOR_STALL_TICKS       50U     /* 50 tick @ 50Hz = 1.00s cả 2 bánh đứng khựng -> MOTOR_STALL / ENC_NO_SIG */
+#define MOTOR_STALL_GRACE_TICKS 25U     /* 25 tick @ 50Hz = 0.50s bỏ qua giám sát kẹt ngay sau khi bắt cân bằng */
+/* Điều kiện kẹt chỉ tính khi PWM >= ngưỡng LIÊN TỤC và CÙNG CHIỀU ở mọi chu kỳ 200 Hz
+ * (rung gằn đảo chiều ± quanh điểm cân bằng làm xung encoder triệt tiêu -> không còn báo STALL giả). */
 #define SAT_RUNAWAY_TICKS      300U     /* 300 tick @ 200Hz = 1.50s bão hòa PWM liên tục -> RUNAWAY_SAT */
 
 /* Cấu hình trục cảm biến ICM-20602 & Kalman chống lệch gia tốc:
