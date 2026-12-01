@@ -31,7 +31,7 @@
 #define DEFAULT_PWM_LIMIT      999
 #define ABSOLUTE_PWM_LIMIT     999
 #define MANUAL_MAX_PWM         999
-#define DEFAULT_DEADBAND        85      /* Chỉnh live bằng lệnh DEAD (0..250) */
+#define DEFAULT_DEADBAND        105     /* Chỉnh live bằng lệnh DEAD (0..250) */
 #define MOTOR_DEADBAND_RAMP     90      /* Chỉnh live bằng lệnh RAMP (1..100) */
 
 /* ---------------- VÒNG TRONG: PD CÂN BẰNG GÓC THUẦN (200 Hz, VM = 6.0V) ---------------- */
@@ -44,8 +44,8 @@
 #define DEFAULT_BEMF_FF          0.0f   /* Bu Back-EMF [PWM/(cm/s)], 0 = tat mac dinh; chinh live: BEMF 0..30 */
 #define BEMF_FF_MAX_PWM        600.0f   /* Gioi han an toan phan bu Back-EMF */
 
-/* Góc cân bằng cơ học thực nghiệm (bản không dây ESP32-C6: ANG_mean = 5.17°-5.22° -> 5.20 độ) & bộ dấu chuẩn */
-#define DEFAULT_ZERO_DEG         5.20f
+/* Góc cân bằng cơ học thực nghiệm (khớp vị trí pin hiện tại: 5.60 độ) & bộ dấu chuẩn */
+#define DEFAULT_ZERO_DEG         5.60f
 #define DEFAULT_CONTROL_SIGN    -1
 #define DEFAULT_LEFT_SIGN       -1
 #define DEFAULT_RIGHT_SIGN      -1

@@ -346,8 +346,8 @@ static void test_app(void) {
     assert(output_size==quiet_size);
     send("STATUS\r"); assert(output_size>quiet_size);
     assert(strstr(serial_output,"WHO=0x12"));
-    assert(strstr(serial_output,"ZERO=5.2000"));
-    assert(strstr(serial_output,"DEAD=85 RAMP=90"));
+    assert(strstr(serial_output,"ZERO=5.6000"));
+    assert(strstr(serial_output,"DEAD=105 RAMP=90"));
     assert(strstr(serial_output,"PPID=14.0000,0.5000,30.0000"));
     assert(strstr(serial_output,"YPID=0.2500,0.7000"));
     assert(strstr(serial_output,"YSIGN=-1"));
