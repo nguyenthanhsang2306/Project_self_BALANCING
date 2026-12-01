@@ -60,29 +60,31 @@
 #define FALL_ANGLE_DEG         35.0f
 
 /* Công suất & Bù vùng chết động cơ (TIM1 ARR = 999 -> 10 kHz, VM ổn áp 6.0V)
- * - DEFAULT_DEADBAND = 110, MOTOR_DEADBAND_RAMP = 48: làm mềm độ lợi quanh 0
- *   để triệt tiêu gằn bánh răng hộp số GA12-N20 do nhiễu gyro,
- *   nhưng vẫn đạt đủ lực bứt ma sát tĩnh 6.0V khi nghiêng thực. */
+ * - DEFAULT_DEADBAND = 105, MOTOR_DEADBAND_RAMP = 90: đã kiểm chứng trên Project_self_tuning,
+ *   cân bằng tốt giữa đứng yên êm và phản xạ chống đẩy. */
 #define DEFAULT_PWM_LIMIT     999
 #define ABSOLUTE_PWM_LIMIT    999
 #define MANUAL_MAX_PWM        999
-#define DEFAULT_DEADBAND      110
-#define MOTOR_DEADBAND_RAMP    48
+#define DEFAULT_DEADBAND      105
+#define MOTOR_DEADBAND_RAMP    90
 
 /* ---------------- VÒNG TRONG: PD GÓC THUẦN (200 Hz, VM = 6.0V) ----------------
  * Tắt tích phân vòng trong (DEFAULT_KI = 0.00f) để khử tích phân kép gây dao động
- * chu kỳ giới hạn (hunting) qua độ rơ hộp số N20; bù lệch tĩnh do vòng ngoài đảm nhiệm:
- *   Kp = 92.00, Ki = 0.00, Kd = 5.50 */
-#define DEFAULT_KP             92.00f
+ * chu kỳ giới hạn (hunting) qua độ rơ hộp số N20; bù lệch tĩnh do vòng ngoài đảm nhiệm.
+ * Kết quả thực nghiệm Project_self_tuning (30/11/2026):
+ *   Kp = 115.00, Ki = 0.00, Kd = 6.00 + KP2 (ngưỡng 2.0°, nhân 2.0×) */
+#define DEFAULT_KP            115.00f
 #define DEFAULT_KI              0.00f
-#define DEFAULT_KD              5.50f
+#define DEFAULT_KD              6.00f
 #define ANGLE_INTEGRAL_LIMIT   25.0f   /* Dự phòng nếu bật Ki thủ công */
+#define DEFAULT_KP2_THRESH_DEG  2.0f   /* Tang Kp vung 2 khi |angle_err| > 2.0 deg (muot tai nguong) */
+#define DEFAULT_KP2_MULT        2.0f   /* He so nhan rieng phan P vuot nguong */
 
-/* Góc cân bằng cơ học mục tiêu đo thực tế trên khung xe với module ICM-20602 (+1.50 độ).
+/* Góc cân bằng cơ học mục tiêu (cập nhật 5.60° cho vị trí pin hiện tại, giảm tải tích phân đứng yên ↔ chạy).
  * Khóa giữ DEFAULT_ZERO_DEG khi bấm B1 để tránh ghi đè nhầm khi cầm nghiêng nhấn nút.
  * Quy ước chiều dương (+x, +enc, +theta_ref, phím W) = chiều TIẾN thực tế của xe
  * (đồng nhất dấu cả 5 hệ số để bảo toàn 100% chiều vòng cân bằng đã ổn định). */
-#define DEFAULT_ZERO_DEG        1.50f
+#define DEFAULT_ZERO_DEG        5.60f
 #define B1_CAPTURE_ZERO_ENABLE  0
 #define B1_ZERO_CAPTURE_DEG     8.0f
 #define DEFAULT_CONTROL_SIGN   -1
@@ -94,40 +96,63 @@
 #define DEFAULT_ENC_RIGHT_SIGN -1
 
 /* ---------------- VÒNG NGOÀI: PID VỊ TRÍ ĐỨNG YÊN (50 Hz) ----------------
- *   Kp_pos = 9.00 độ/m, Kd_pos = 12.50 độ/(m/s)
- *   Ki_pos = 1.80 độ/(m.s), giới hạn tích phân 3.20 -> tối đa ±5.76° bù lệch trọng tâm tĩnh */
-#define DEFAULT_KP_POS          9.00f
-#define DEFAULT_KI_POS          1.80f
-#define DEFAULT_KD_POS         12.50f
-#define MAX_TARGET_ANGLE_DEG    8.0f
+ * Đã kiểm chứng thực tế trên Project_self_tuning / Project_self_BALANCING (01/12/2026):
+ *   Kp_pos = 14.00 độ/m, Ki_pos = 0.50 độ/(m.s) (đóng băng khi |tilt| > 3.5°),
+ *   Kd_pos = 30.00 độ/(m/s), trần ±5.0° (không bóp góc khi chạy nhanh). */
+#define DEFAULT_KP_POS         14.00f
+#define DEFAULT_KI_POS          0.50f
+#define DEFAULT_KD_POS         30.00f
+#define MAX_TARGET_ANGLE_DEG    5.0f
+#define POS_I_FREEZE_TILT_DEG   3.5f   /* Dong bang Ki_pos khi |tilt| > 3.5 deg */
 #define POS_INTEGRAL_LIMIT      3.20f
 #define POS_LOOP_DIVIDER        4U     /* 50 Hz (20 ms) */
-#define VEL_FILTER_N           16.0f   /* Bộ lọc đạo hàm bậc 1 (N = 16 -> trễ ~62ms) */
+#define VEL_FILTER_N           24.0f   /* Bộ lọc đạo hàm bậc 1 (N = 24 -> tau ~42 ms) */
 #define POS_RUNAWAY_M           0.60f
 
 /* ---------------- THÔNG SỐ ĐIỀU KHIỂN DI CHUYỂN TỪ ESP32-C6 ----------------
- *   - '1'/'2'/'3': chọn mức tốc độ mục tiêu (0.14 / 0.22 / 0.30 m/s)
+ *   - '1'/'2'/'3': chọn mức tốc độ mục tiêu (0.09 / 0.13 / 0.16 m/s — dưới trần ~0.32 m/s của N20 @ 6.0V)
  *   - 'w'/'s'/'a'/'d': đặt mục tiêu tiến/lùi/rẽ (không cộng dồn; ESP32 gửi lại mỗi 150ms)
  *   - 'k': vẫn hỗ trợ làm mới timeout để tương thích ngược
  *   - 'v'/'c': nhả tiến-lùi / nhả rẽ -> trả về 0 ngay lập tức */
-#define MOTION_SPEED_SLOW       0.14f  /* Mức 1: Chậm an toàn để thử trên sàn */
-#define MOTION_SPEED_MED        0.22f  /* Mức 2: Vừa (mặc định) */
-#define MOTION_SPEED_FAST       0.30f  /* Mức 3: Nhanh tối đa */
-#define MOTION_SPEED_MAX        0.30f
-#define MOTION_ACCEL            0.50f  /* Gia tốc ramp v_ref (m/s^2) khởi động dứt khoát */
-#define MOTION_DECEL            0.70f  /* Gia tốc giảm tốc (m/s^2) phanh mượt về 0 */
-#define MOTION_KP_VEL           9.0f   /* Vòng PI vận tốc: hệ số P [độ/(m/s)] */
-#define MOTION_KI_VEL           9.0f   /* Vòng PI vận tốc: hệ số I [độ/m] (tự bù zero & ma sát) */
-#define MOTION_VEL_INT_LIMIT    5.5f   /* Giới hạn anti-windup tích phân vận tốc [độ] */
-#define MOTION_THETA_LPF_ALPHA  0.35f  /* Làm mượt nhẹ theta_ref ở 200Hz (tau ~12ms, giữ phản xạ nhanh) */
+#define MOTION_SPEED_SLOW       0.09f  /* Mức 1: Chậm an toàn để thử trên sàn */
+#define MOTION_SPEED_MED        0.13f  /* Mức 2: Vừa (mặc định, còn >30% headroom PWM) */
+#define MOTION_SPEED_FAST       0.16f  /* Mức 3: Nhanh tối đa an toàn cho GA12-N20 @ 6.0V */
+#define MOTION_SPEED_MAX        0.16f
+#define MOTION_STEP_MODE_ENABLE    1      /* 1 = Nhấp từng bước chống tràn (giữ nút không chạy thêm) */
+#define MOTION_STEP_DIST_SLOW_M    0.10f  /* Mức 1: mỗi lần nhấp W/S đi 10 cm */
+#define MOTION_STEP_DIST_MED_M     0.15f  /* Mức 2 (mặc định): mỗi lần nhấp W/S đi 15 cm */
+#define MOTION_STEP_DIST_FAST_M    0.25f  /* Mức 3: mỗi lần nhấp W/S đi 25 cm */
+#define MOTION_STEP_RAMP_SLOW_MPS  0.14f  /* Tốc độ kéo x_ref mức 1 [m/s] */
+#define MOTION_STEP_RAMP_MED_MPS   0.18f  /* Tốc độ kéo x_ref mức 2 [m/s] */
+#define MOTION_STEP_RAMP_FAST_MPS  0.22f  /* Tốc độ kéo x_ref mức 3 [m/s] */
+#define MOTION_STEP_MAX_LEAD_M     0.30f  /* Chống tràn hàng đợi: |x_target - x_com| <= 30 cm */
+#define MOTION_STEP_VFF_RATIO      0.30f  /* Tỉ lệ feedforward v_ref nhẹ trong Kd_pos (êm & nhanh) */
+#define MOTION_STEP_TILT_MAX_DEG   4.0f   /* Biên theta_ref khi thực hiện bước vị trí [độ] */
+#define MOTION_STEP_COOLDOWN_MS    300U   /* Chống dội/spam phím giữa 2 lần nhấp [ms] */
+#define MOTION_BTN_RELEASE_MS      320U   /* Tự mở chốt giữ nếu mất gói nhả nút 'v'/'c' [ms] */
+#define MOTION_STEP_YAW_SLOW_DEG   30.0f  /* Mức 1: mỗi lần nhấp A/D xoay 30° */
+#define MOTION_STEP_YAW_MED_DEG    45.0f  /* Mức 2: mỗi lần nhấp A/D xoay 45° */
+#define MOTION_STEP_YAW_FAST_DEG   60.0f  /* Mức 3: mỗi lần nhấp A/D xoay 60° */
+#define MOTION_STEP_YAW_MAX_DEG    75.0f  /* Chống tràn góc xoay tích lũy tối đa [độ] */
+#define MOTION_STEP_YAW_TIMEOUT_MS 1800U  /* Timeout an toàn nếu bánh bị cản lúc xoay [ms] */
+#define MOTION_ACCEL            0.65f  /* Gia tốc ramp v_ref (m/s^2) khởi động nhanh, phản hồi gọn */
+#define MOTION_DECEL            0.80f  /* Gia tốc giảm tốc (m/s^2) phanh gọn về 0 và đảo chiều */
+#define MOTION_KP_VEL          26.0f   /* Vòng PI vận tốc: hệ số P [độ/(m/s)] */
+#define MOTION_KI_VEL           5.5f   /* Vòng PI vận tốc: hệ số I [độ/m] */
+#define MOTION_VEL_INT_LIMIT    2.0f   /* Giới hạn anti-windup tích phân vận tốc [độ] */
+#define MOTION_THETA_LPF_ALPHA  0.50f  /* Làm mượt nhẹ theta_ref ở 200Hz (phản xạ nhanh khi giữ tốc) */
 #define MOTION_BRAKE_VEL_MPS    0.04f  /* Ngưỡng tốc độ thực để chuyển mượt về giữ vị trí đứng yên [m/s] */
-#define MOTION_BRAKE_MAX_TICKS  50U    /* Tối đa 1.0s (50 tick @ 50Hz) phanh trước khi khóa vị trí */
+#define MOTION_BRAKE_MAX_TICKS  75U    /* Tối đa 1.5s (75 tick @ 50Hz) phanh trước khi khóa vị trí */
 #define MOTION_TRACK_ERR_MAX    0.25f  /* Giới hạn |x_ref - x| khi khóa vị trí đứng yên (m) */
-#define MOTION_TILT_MAX_DEG     6.5f   /* Biên góc nghiêng mục tiêu khi chạy có encoder [độ] */
+#define MOTION_TILT_MAX_DEG     3.2f   /* Biên góc nghiêng mục tiêu khi chạy có encoder [độ] (chừa headroom phanh) */
 #define MOTION_NOENC_TILT_DEG   4.5f   /* Góc nghiêng mục tiêu dự phòng khi chưa có xung encoder [độ] */
+#define MOTION_EMF_FF_PWM_PER_MPS 2500.0f /* Bù Back-EMF theo v_wheel lọc mượt sau vùng chết 3 cm/s [PWM/(m/s)] */
+#define MOTION_EMF_FF_MAX_PWM    500.0f   /* Trần bù back-EMF [PWM] để luôn giữ headroom cho vòng góc */
+#define MOTION_EMF_FF_ALPHA        0.18f  /* Hệ số lọc thông thấp vận tốc bánh 200 Hz cho feedforward (tau ~25 ms) */
+#define MOTION_EMF_FF_DEADZONE_MPS 0.03f  /* Vùng chết 3 cm/s: =0 tuyệt đối khi đứng yên, bù mượt khi chạy/phanh */
 #define MOTION_CMD_TIMEOUT_MS   500U   /* Tự trả tốc độ về 0 nếu mất lệnh > 500ms */
-#define MOTION_TURN_PWM       170.0f   /* Xung PWM vi sai tối đa khi rẽ Trái/Phải */
-#define MOTION_TURN_LPF_ALPHA   0.12f  /* Làm mượt tốc độ góc rẽ mục tiêu ở 200Hz (tau ~40ms) */
+#define MOTION_TURN_PWM       210.0f   /* Xung PWM vi sai tối đa khi rẽ Trái/Phải */
+#define MOTION_TURN_LPF_ALPHA   0.28f  /* Làm mượt tốc độ góc rẽ mục tiêu ở 200Hz (tau ~15ms, hết trễ rẽ) */
 #define MOTION_TURN_TIMEOUT_MS  500U   /* Tự trả thẳng lái sau 500ms nếu mất lệnh */
 #define MOTION_TURN_MAX_TILT_DEG 12.0f /* Cắt rẽ nếu thân xe đang nghiêng > 12° để ưu tiên giữ thăng bằng */
 
@@ -135,10 +160,10 @@
  * Trục +Z của ICM-20602 hướng LÊN (az > 0), nên quay TRÁI (CCW) cho gz > 0, quay PHẢI (CW) cho gz < 0.
  * DEFAULT_YAW_SIGN = -1 quy đổi yaw_rate_dps > 0 = quay PHẢI (cùng dấu cmd_turn_pwm > 0 khi bấm 'D'). */
 #define DEFAULT_YAW_SIGN         (-1)
-#define MOTION_TURN_RATE_DPS     95.0f /* Tốc độ góc rẽ mục tiêu khi giữ A/D [độ/s] */
+#define MOTION_TURN_RATE_DPS    115.0f /* Tốc độ góc rẽ mục tiêu khi giữ A/D [độ/s] */
 #define MOTION_YAW_FF            1.15f /* Feedforward vi sai theo tốc độ góc đặt [PWM/(độ/s)] */
-#define MOTION_KP_YAW_RATE       1.20f /* Hệ số P khóa tốc độ góc yaw [PWM/(độ/s)] */
-#define MOTION_KI_YAW_HEADING    8.00f /* Hệ số giữ góc hướng đi thẳng (tự bù lệch 2 motor N20) [PWM/độ] */
+#define MOTION_KP_YAW_RATE       0.70f /* Hệ số P khóa tốc độ góc yaw [PWM/(độ/s)] (khớp YPID 0.25 0.70) */
+#define MOTION_KI_YAW_HEADING    5.00f /* Hệ số giữ góc hướng đi thẳng (tự bù lệch 2 motor N20) [PWM/độ] */
 #define MOTION_YAW_HEADING_LIM  12.0f  /* Biên tích lũy sai số góc hướng [độ] (tối đa ±96 PWM bù lệch) */
 #define MOTION_YAW_DEADZONE_DPS  0.35f /* Ngưỡng bỏ qua trôi tĩnh gyro Z khi đứng yên [độ/s] */
 
@@ -153,6 +178,7 @@
 #define ENC_LOSS_TICKS          20U     /* 20 tick @ 50Hz = 0.40s mất xung 1 kênh khi bánh kia vẫn quay -> ENC_LOSS */
 #define MOTOR_STALL_PWM_THRESH 420      /* Ngưỡng PWM cao (~550 sau deadband) giám sát kẹt cả 2 bánh */
 #define MOTOR_STALL_TICKS       50U     /* 50 tick @ 50Hz = 1.00s cả 2 bánh đứng khựng -> MOTOR_STALL / ENC_NO_SIG */
+#define SAT_RUNAWAY_TICKS      300U     /* 300 tick @ 200Hz = 1.50s bão hòa PWM liên tục -> RUNAWAY_SAT */
 
 /* Cấu hình trục cảm biến ICM-20602 & Kalman chống lệch gia tốc:
  *   1 = Trục Y: atan2(-ax, az); 0 = Trục X: atan2(ay, az)

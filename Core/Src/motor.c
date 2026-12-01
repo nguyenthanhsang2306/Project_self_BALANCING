@@ -112,7 +112,7 @@ bool Motor_Enable(Motor_System_t *s) {
     return true;
 }
 
-static int16_t output(int16_t value,int16_t limit,int16_t deadband,int8_t sign) {
+static int32_t deadband_signed(int16_t value,int16_t limit,int16_t deadband) {
     if(!value || (deadband>0 && value>=-2 && value<=2)) return 0;
     int32_t magnitude=value<0?-(int32_t)value:value;
     /* Bù vùng chết mềm tuyến tính quanh điểm 0 (|value| < MOTOR_DEADBAND_RAMP):
@@ -123,14 +123,21 @@ static int16_t output(int16_t value,int16_t limit,int16_t deadband,int8_t sign) 
     int32_t db = (magnitude < ramp) ? ((deadband * magnitude) / ramp) : deadband;
     magnitude += db;
     if(magnitude>limit) magnitude=limit;
-    return (int16_t)((value<0?-magnitude:magnitude)*sign);
+    return value<0?-magnitude:magnitude;
 }
 
-static bool apply(Motor_System_t *s,int16_t left,int16_t right,int16_t limit,int16_t deadband) {
+static int16_t output_with_ff(int16_t value,int16_t ff_pwm,int16_t limit,int16_t deadband,int8_t sign) {
+    int32_t total = deadband_signed(value, limit, deadband) + (int32_t)ff_pwm;
+    if(total > limit) total = limit;
+    else if(total < -limit) total = -limit;
+    return (int16_t)(total * sign);
+}
+
+static bool apply_with_ff(Motor_System_t *s,int16_t left,int16_t right,int16_t ff_pwm,int16_t limit,int16_t deadband) {
     uint32_t key=__get_PRIMASK(); __disable_irq();
     if(!s->ready || !s->enabled || s->cut) { __set_PRIMASK(key); return false; }
-    left=output(left,limit,deadband,s->left_sign);
-    right=output(right,limit,deadband,s->right_sign);
+    left=output_with_ff(left,ff_pwm,limit,deadband,s->left_sign);
+    right=output_with_ff(right,ff_pwm,limit,deadband,s->right_sign);
 
     bool changed=((left>0)-(left<0))!=((s->left>0)-(s->left<0)) ||
                  ((right>0)-(right<0))!=((s->right>0)-(s->right<0));
@@ -146,13 +153,17 @@ static bool apply(Motor_System_t *s,int16_t left,int16_t right,int16_t limit,int
 }
 
 bool Motor_SetSpeed(Motor_System_t *s,int16_t left,int16_t right) {
-    return apply(s,left,right,s->limit,s->deadband);
+    return apply_with_ff(s,left,right,0,s->limit,s->deadband);
+}
+
+bool Motor_SetSpeedWithFeedforward(Motor_System_t *s,int16_t left,int16_t right,int16_t ff_pwm) {
+    return apply_with_ff(s,left,right,ff_pwm,s->limit,s->deadband);
 }
 
 bool Motor_SetSpeedRaw(Motor_System_t *s,int16_t left,int16_t right) {
-    return apply(s,left,right,s->limit,0);
+    return apply_with_ff(s,left,right,0,s->limit,0);
 }
 
 bool Motor_SetManual(Motor_System_t *s,int16_t left,int16_t right) {
-    return apply(s,left,right,MANUAL_MAX_PWM,0);
+    return apply_with_ff(s,left,right,0,MANUAL_MAX_PWM,0);
 }

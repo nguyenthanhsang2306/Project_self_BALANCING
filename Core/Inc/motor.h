@@ -25,6 +25,7 @@ bool Motor_Enable(Motor_System_t *);
 void Motor_EmergencyCut(Motor_System_t *); /* ISR-safe, latch cannot be cleared by SetSpeed */
 void Motor_Stop(Motor_System_t *);
 bool Motor_SetSpeed(Motor_System_t *,int16_t left,int16_t right);
+bool Motor_SetSpeedWithFeedforward(Motor_System_t *,int16_t left,int16_t right,int16_t ff_pwm);
 bool Motor_SetSpeedRaw(Motor_System_t *,int16_t left,int16_t right);
 bool Motor_SetManual(Motor_System_t *,int16_t left,int16_t right);
 void Motor_ReadEncoders(Motor_System_t *);

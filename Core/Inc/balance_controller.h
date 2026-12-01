@@ -43,6 +43,7 @@ typedef struct {
     uint16_t enc_loss_l_ticks;  /* Bộ đếm mất xung bất đối xứng kênh trái */
     uint16_t enc_loss_r_ticks;  /* Bộ đếm mất xung bất đối xứng kênh phải */
     uint16_t motor_stall_ticks; /* Bộ đếm kẹt đối xứng cả 2 bánh */
+    uint16_t sat_ticks;         /* Bộ đếm bão hòa đầu ra vòng góc liên tục (200 Hz) để cắt RUNAWAY_SAT */
     int32_t enc_prev_l_total;
     int32_t enc_prev_r_total;
     int16_t last_pwm_left;      /* PWM đặt cho bánh trái (trước deadband) để giám sát encoder */
@@ -55,7 +56,10 @@ typedef struct {
     float x;                    /* Vị trí ngang khối tâm x_com [m] */
     float v;                    /* Vận tốc ngang khối tâm v_com đã lọc [m/s] */
     float x_wheel;              /* Vị trí ngang trục bánh xe [m] */
-    float v_wheel;              /* Vận tốc dài trục bánh xe đã lọc [m/s] */
+    float v_wheel;              /* Vận tốc dài trục bánh xe đã lọc 50 Hz [m/s] */
+    float x_wheel_fast_prev;    /* Vị trí bánh chu kỳ 200 Hz trước cho bù back-EMF */
+    float v_wheel_fast;         /* Vận tốc dài trục bánh xe lọc nhanh 200 Hz [m/s] */
+    float emf_ff_pwm;           /* Xung PWM bù sức phản điện động cộng sau deadband */
     float v_wheel_prev;         /* Vận tốc bánh chu kỳ trước để tính gia tốc ngang cho Kalman */
     float a_wheel_filt;         /* Gia tốc bánh xe đã lọc thông thấp cho Kalman */
     float x_prev;               /* Vị trí bánh xe chu kỳ trước */
@@ -71,7 +75,7 @@ typedef struct {
     uint8_t pos_counter;
 
     /* Biến điều khiển di chuyển nhận từ ESP32-C6 */
-    float speed_target_mag;     /* Mức tốc độ đang chọn (0.14 / 0.22 / 0.30 m/s) */
+    float speed_target_mag;     /* Mức tốc độ đang chọn (0.09 / 0.13 / 0.16 m/s) */
     float v_cmd;                /* Vận tốc đặt [m/s] (+: tiến, -: lùi) */
     float v_ref;                /* Vận tốc tham chiếu đã ramp gia tốc [m/s] */
     float x_ref;                /* Điểm đích đứng yên [m] */
@@ -79,6 +83,16 @@ typedef struct {
     float filtered_turn_pwm;    /* Xung vi sai rẽ hướng đã làm mượt */
     uint32_t last_speed_cmd_ms; /* Thời điểm nhận lệnh W/S gần nhất */
     uint32_t last_turn_cmd_ms;  /* Thời điểm nhận lệnh A/D gần nhất */
+    float x_target;             /* Đích vị trí theo từng bước nhấp [m] (được kẹp chống tràn) */
+    float step_dist_m;          /* Độ dài 1 bước W/S theo mức 1/2/3 [m] */
+    float step_ramp_mps;        /* Tốc độ kéo x_ref -> x_target theo mức 1/2/3 [m/s] */
+    float step_yaw_deg;         /* Góc xoay 1 bước A/D theo mức 1/2/3 [độ] */
+    float yaw_step_rem_deg;     /* Góc xoay còn lại của bước rẽ hiện tại [độ] (+: phải, -: trái) */
+    uint32_t last_fb_tap_ms;    /* Mốc thời gian nhấp W/S hợp lệ gần nhất (cooldown chống dội) */
+    uint32_t last_turn_tap_ms;  /* Mốc thời gian nhấp A/D hợp lệ gần nhất (cooldown chống dội) */
+    uint32_t yaw_step_start_ms; /* Mốc bắt đầu bước xoay để giới hạn timeout an toàn */
+    bool fb_btn_held;           /* Chốt cạnh nhấn W/S: đang giữ nút -> bỏ qua gói lặp 150 ms */
+    bool turn_btn_held;         /* Chốt cạnh nhấn A/D: đang giữ nút -> bỏ qua gói lặp 150 ms */
     char last_cmd;              /* Ký tự lệnh gần nhất ('W','S','A','D','X') */
 } BalanceController_t;
 

@@ -12,7 +12,7 @@ Repo sử dụng mô hình **1 nhánh khung nền (`main`) + 3 nhánh chức nă
 | :--- | :--- | :--- |
 | **`main`** | **Bộ khung phần cứng & driver nền STM32L476RG**: Clock 80 MHz, `TIM1` PWM 10 kHz (soft deadband `110`/`48`, không `EGR_UG` khi đảo chiều), `TIM2`/`TIM3` Encoder x4, `TIM6` 200 Hz, `I2C1` **ICM-20602 @ 100 kHz + `DNF=10`** (DWT `2.2 ms` + retry `1.8 ms` + fixed gyro bias 12000 mẫu + Kalman chống lệch gia tốc), `motor.c`, `pid.c`, `USART2` | `git checkout main` |
 | **`Project_self_PID`** | Firmware hoàn chỉnh **tự cân bằng đứng yên tại chỗ** (VM `6.0V` CAD `Khung_Frame.step`: PD góc `92/0/5.5` + PID vị trí $v_{\text{com}}$ `9.0/1.8/12.5` + lọc `a_wheel_filt` + khóa hướng Yaw `0.30/1.20` + `TIM6`/`IWDG` Watchdog + `STBY=LOW` khi ngã + `LPUART1` + `Project_Self_PID.ioc`) | `git checkout Project_self_PID` |
-| **`Project_motion`** | Firmware hoàn chỉnh **cân bằng + điều khiển di chuyển `W/A/S/D`** (VM `6.0V` CAD: PD góc `92/0/5.5` + PID vị trí `9.0/1.8/12.5` + PI vận tốc $v_{\text{com}}$ `9.0/9.0` + khóa hướng `imu.gz` + `LPUART1` + `Project_Motion.ioc` + `ESP32_WiFi_Controller/`) | `git checkout Project_motion` |
+| **`Project_motion`** | Firmware hoàn chỉnh **cân bằng + di chuyển Tap-to-Step chống tràn `W/A/S/D`** (VM `6.0V`: PD góc `115/0/6` + `KP2 2.0/2.0`, `DEAD=105/RAMP=90`, `ZERO=5.60°`, PID vị trí `14/0.5/30`, Back-EMF FF `v_wheel` có deadzone `3 cm/s`, mỗi lần nhấp `W/S` đi `10/15/25 cm` & `A/D` rẽ `30°/45°/60°`, giữ nút bị bỏ qua chống tràn, `LPUART1` + `Project_Motion.ioc` + `ESP32_WiFi_Controller/`) | `git checkout Project_motion` |
 | **`Project_self_tuning`** | Firmware **tinh chỉnh PID trực tiếp qua UART (`USART2` / ST-LINK VCP)** (`app.c`, `balance_controller.c`, `Project_self_tuning.ioc`, bộ `tests/` unit test trên host, `build_check.ps1`) + ứng dụng Windows **`Motor_PID_Panel/`** (`v4.2` chỉnh live `PID`/`PPID`/`YPID`/`DEAD`/`RAMP`/`ZERO`, preset `6.0V`, đồ thị & log) | `git checkout Project_self_tuning` |
 
 ---
@@ -149,7 +149,8 @@ Cả 3 dự án (**`Project_Self_PID`**, **`Project_Motion`**, **`Project_self_t
 
 1. Nối 4 dây giữa ESP32-C6 và STM32 Nucleo: `5V -> 5V`, `GND -> GND`, `GPIO 18 (TX) -> D6 (PB10)`, `GPIO 17 (RX) -> A4 (PC1)`.
 2. Chuyển sang nhánh `Project_motion` và nạp `ESP32_WiFi_Controller/ESP32_WiFi_Controller.ino` bằng Arduino IDE (`ESP32C6 Dev Module`).
-3. Kết nối WiFi **`XE_CAN_BANG_WIFI`** (mật khẩu **`12345678`**) và mở trình duyệt tới **`http://192.168.4.1`** để xem Telemetry 25 Hz và điều khiển `W/A/S/D`, `1/2/3`, `ARM (r)`, `ESTOP (!)` (xem thêm `HUONG_DAN_ESP32_WIFI.md` trên nhánh `Project_motion`).
+3. Kết nối WiFi **`XE_CAN_BANG_WIFI`** (mật khẩu **`12345678`**) và mở trình duyệt tới **`http://192.168.4.1`** để xem Telemetry 25 Hz và điều khiển:
+   * **Chế độ Tap-to-Step chống tràn (`MOTION_STEP_MODE_ENABLE = 1`):** mỗi lần nhấp `W`/`S` đi thêm đúng 1 bước (`10 cm` / `15 cm` / `25 cm` theo cấp tốc độ `1`/`2`/`3`, trần tích luỹ tối đa `±30 cm`); mỗi lần nhấp `A`/`D` quay đúng 1 bước (`30°` / `45°` / `60°`, trần tối đa `±75°`). **Giữ lì nút sẽ bị bỏ qua** để tránh tràn lệnh; bấm `X` / `Space` để hủy bước ngay và giữ đứng yên tại chỗ; `r` để ARM, `!` để ESTOP (xem thêm `HUONG_DAN_ESP32_WIFI.md`).
 
 ---
 

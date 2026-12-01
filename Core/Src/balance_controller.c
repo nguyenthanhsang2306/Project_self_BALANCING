@@ -20,8 +20,12 @@ static void reset_position(BalanceController_t *c) {
     Motor_ResetEncoders(c->motor);
     c->x = c->x_wheel = c->x_prev = 0.0f;
     c->v = c->v_wheel = c->v_wheel_prev = 0.0f;
+    c->x_wheel_fast_prev = 0.0f;
+    c->v_wheel_fast = 0.0f;
+    c->emf_ff_pwm = 0.0f;
     c->a_wheel_filt = 0.0f;
     c->x_ref = 0.0f;
+    c->x_target = 0.0f;
     c->v_ref = 0.0f;
     c->theta_ref = 0.0f;
     c->theta_ref_filt = 0.0f;
@@ -30,6 +34,7 @@ static void reset_position(BalanceController_t *c) {
     c->pos_rate_accum = 0.0f;
     c->yaw_rate_ref = 0.0f;
     c->yaw_heading_err = 0.0f;
+    c->yaw_step_rem_deg = 0.0f;
     c->was_moving = false;
     c->brake_ticks = 0U;
     c->pos_counter = 0;
@@ -45,6 +50,7 @@ static void reset_position(BalanceController_t *c) {
     c->enc_loss_l_ticks = 0U;
     c->enc_loss_r_ticks = 0U;
     c->motor_stall_ticks = 0U;
+    c->sat_ticks = 0U;
     c->enc_prev_l_total = 0;
     c->enc_prev_r_total = 0;
     if (c->imu != NULL) {
@@ -58,6 +64,8 @@ static void reset_position(BalanceController_t *c) {
 static void clear_motion(BalanceController_t *c) {
     c->v_cmd = 0.0f;
     c->v_ref = 0.0f;
+    c->x_target = c->x;
+    c->x_ref = c->x;
     c->vel_integral = 0.0f;
     c->was_moving = false;
     c->brake_ticks = 0U;
@@ -65,8 +73,14 @@ static void clear_motion(BalanceController_t *c) {
     c->filtered_turn_pwm = 0.0f;
     c->yaw_rate_ref = 0.0f;
     c->yaw_heading_err = 0.0f;
+    c->yaw_step_rem_deg = 0.0f;
     c->last_speed_cmd_ms = 0U;
     c->last_turn_cmd_ms = 0U;
+    c->last_fb_tap_ms = 0U;
+    c->last_turn_tap_ms = 0U;
+    c->yaw_step_start_ms = 0U;
+    c->fb_btn_held = false;
+    c->turn_btn_held = false;
     c->last_pwm_left = 0;
     c->last_pwm_right = 0;
     c->last_cmd = 'X';
@@ -85,13 +99,16 @@ void BalanceController_Init(BalanceController_t *c, ICM20602_t *imu, Motor_Syste
     c->enc_signal_active = c->encoder_enabled;
     c->enc_cpr = DEFAULT_ENC_CPR;
     c->speed_target_mag = MOTION_SPEED_MED;
+    c->step_dist_m = MOTION_STEP_DIST_MED_M;
+    c->step_ramp_mps = MOTION_STEP_RAMP_MED_MPS;
+    c->step_yaw_deg = MOTION_STEP_YAW_MED_DEG;
     c->last_cmd = 'X';
 
     /* Vòng trong (200 Hz): PD góc thuần (DEFAULT_KI = 0.0f để tránh tích phân kép gây gằn bánh) */
     PID_Init(&c->pid_angle, DEFAULT_KP, DEFAULT_KI, DEFAULT_KD,
              -(float)motor->limit, (float)motor->limit, ANGLE_INTEGRAL_LIMIT);
 
-    /* Vòng ngoài (50 Hz): bám x_ref của khối tâm, bão hòa ±8° */
+    /* Vòng ngoài (50 Hz): bám x_ref của khối tâm, bão hòa ±5° */
     PID_Init(&c->pid_pos, DEFAULT_KP_POS, DEFAULT_KI_POS, DEFAULT_KD_POS,
              -MAX_TARGET_ANGLE_DEG, MAX_TARGET_ANGLE_DEG, POS_INTEGRAL_LIMIT);
 }
@@ -124,21 +141,40 @@ void BalanceController_ProcessCommandChar(BalanceController_t *c, char cmd) {
     uint32_t now = HAL_GetTick();
     if (cmd == '1') {
         c->speed_target_mag = MOTION_SPEED_SLOW;
-        if (c->v_cmd > 0.001f) c->v_cmd = c->speed_target_mag;
-        else if (c->v_cmd < -0.001f) c->v_cmd = -c->speed_target_mag;
+        c->step_dist_m = MOTION_STEP_DIST_SLOW_M;
+        c->step_ramp_mps = MOTION_STEP_RAMP_SLOW_MPS;
+        c->step_yaw_deg = MOTION_STEP_YAW_SLOW_DEG;
         return;
     } else if (cmd == '2') {
         c->speed_target_mag = MOTION_SPEED_MED;
-        if (c->v_cmd > 0.001f) c->v_cmd = c->speed_target_mag;
-        else if (c->v_cmd < -0.001f) c->v_cmd = -c->speed_target_mag;
+        c->step_dist_m = MOTION_STEP_DIST_MED_M;
+        c->step_ramp_mps = MOTION_STEP_RAMP_MED_MPS;
+        c->step_yaw_deg = MOTION_STEP_YAW_MED_DEG;
         return;
     } else if (cmd == '3') {
         c->speed_target_mag = MOTION_SPEED_FAST;
-        if (c->v_cmd > 0.001f) c->v_cmd = c->speed_target_mag;
-        else if (c->v_cmd < -0.001f) c->v_cmd = -c->speed_target_mag;
+        c->step_dist_m = MOTION_STEP_DIST_FAST_M;
+        c->step_ramp_mps = MOTION_STEP_RAMP_FAST_MPS;
+        c->step_yaw_deg = MOTION_STEP_YAW_FAST_DEG;
         return;
     } else if (cmd == 'x' || cmd == 'X' || cmd == ' ') {
-        clear_motion(c);
+        if (c->armed && !c->fault_latched) {
+            /* Hủy ngay phần bước còn lại và khóa giữ tại vị trí hiện tại */
+            c->x_target = c->x;
+            c->x_ref = c->x;
+            c->v_cmd = 0.0f;
+            c->v_ref = 0.0f;
+            c->yaw_step_rem_deg = 0.0f;
+            c->yaw_heading_err = 0.0f;
+            c->cmd_turn_pwm = 0.0f;
+            c->fb_btn_held = false;
+            c->turn_btn_held = false;
+            c->last_speed_cmd_ms = 0U;
+            c->last_turn_cmd_ms = 0U;
+            c->last_cmd = 'X';
+        } else {
+            clear_motion(c);
+        }
         return;
     }
 
@@ -147,33 +183,54 @@ void BalanceController_ProcessCommandChar(BalanceController_t *c, char cmd) {
         return;
     }
 
-    if (cmd == 'w' || cmd == 'W') {
-        c->v_cmd = c->speed_target_mag;
+    if (cmd == 'w' || cmd == 'W' || cmd == 's' || cmd == 'S') {
         c->last_speed_cmd_ms = now;
-        c->last_cmd = 'W';
-    } else if (cmd == 's' || cmd == 'S') {
-        c->v_cmd = -c->speed_target_mag;
-        c->last_speed_cmd_ms = now;
-        c->last_cmd = 'S';
+        /* Chống giữ lì nút: bỏ qua gói lặp 150 ms từ Web cho tới khi nhả ('v') hoặc timeout */
+        if (c->fb_btn_held) {
+            return;
+        }
+        c->fb_btn_held = true;
+        if (c->last_fb_tap_ms != 0U && (now - c->last_fb_tap_ms) < MOTION_STEP_COOLDOWN_MS) {
+            return;
+        }
+        c->last_fb_tap_ms = now;
+        float dir = (cmd == 'w' || cmd == 'W') ? 1.0f : -1.0f;
+        /* Nếu đang có bước ngược chiều còn dư, cắt về x hiện tại trước khi cộng bước mới */
+        float base = ((c->x_target - c->x) * dir < -0.02f) ? c->x : c->x_target;
+        c->x_target = clampf(base + dir * c->step_dist_m,
+                             c->x - MOTION_STEP_MAX_LEAD_M,
+                             c->x + MOTION_STEP_MAX_LEAD_M);
+        c->last_cmd = (dir > 0.0f) ? 'W' : 'S';
     } else if (cmd == 'k' || cmd == 'K') {
-        if (fabsf(c->v_cmd) > 0.001f) c->last_speed_cmd_ms = now;
-        if (fabsf(c->cmd_turn_pwm) > 1.0f) c->last_turn_cmd_ms = now;
+        if (c->fb_btn_held) c->last_speed_cmd_ms = now;
+        if (c->turn_btn_held) c->last_turn_cmd_ms = now;
     } else if (cmd == 'v' || cmd == 'V') {
-        c->v_cmd = 0.0f;
+        /* Chỉ mở chốt giữ để nhận lần nhấp kế tiếp, giữ nguyên x_target đang đi dở */
+        c->fb_btn_held = false;
         c->last_speed_cmd_ms = 0U;
-        if (fabsf(c->cmd_turn_pwm) < 1.0f) c->last_cmd = 'X';
-    } else if (cmd == 'a' || cmd == 'A') {
-        c->cmd_turn_pwm = -MOTION_TURN_PWM;
+    } else if (cmd == 'a' || cmd == 'A' || cmd == 'd' || cmd == 'D') {
         c->last_turn_cmd_ms = now;
-        c->last_cmd = 'A';
-    } else if (cmd == 'd' || cmd == 'D') {
-        c->cmd_turn_pwm = MOTION_TURN_PWM;
-        c->last_turn_cmd_ms = now;
-        c->last_cmd = 'D';
+        /* Chống giữ lì nút rẽ: giữ A/D không xoay thêm */
+        if (c->turn_btn_held) {
+            return;
+        }
+        c->turn_btn_held = true;
+        if (c->last_turn_tap_ms != 0U && (now - c->last_turn_tap_ms) < MOTION_STEP_COOLDOWN_MS) {
+            return;
+        }
+        c->last_turn_tap_ms = now;
+        c->yaw_step_start_ms = now;
+        float tdir = (cmd == 'd' || cmd == 'D') ? 1.0f : -1.0f;
+        if (c->yaw_step_rem_deg * tdir < -1.0f) {
+            c->yaw_step_rem_deg = 0.0f;
+        }
+        c->yaw_step_rem_deg = clampf(c->yaw_step_rem_deg + tdir * c->step_yaw_deg,
+                                     -MOTION_STEP_YAW_MAX_DEG, MOTION_STEP_YAW_MAX_DEG);
+        c->last_cmd = (tdir > 0.0f) ? 'D' : 'A';
     } else if (cmd == 'c' || cmd == 'C') {
-        c->cmd_turn_pwm = 0.0f;
+        /* Chỉ mở chốt giữ nút rẽ, giữ nguyên góc bước xoay còn lại */
+        c->turn_btn_held = false;
         c->last_turn_cmd_ms = 0U;
-        if (fabsf(c->v_cmd) < 0.001f) c->last_cmd = 'X';
     }
 }
 
@@ -325,15 +382,7 @@ static bool position_and_motion_loop(BalanceController_t *c, float dtp) {
     }
     c->enc_signal_active = true;
 
-    /* 3. Ramp v_ref về v_cmd với gia tốc giới hạn (khởi động / phanh êm) */
-    float accel = (fabsf(c->v_cmd) > 0.001f) ? MOTION_ACCEL : MOTION_DECEL;
-    float dv_max = accel * dtp;
-    c->v_ref += clampf(c->v_cmd - c->v_ref, -dv_max, dv_max);
-    if (fabsf(c->v_cmd) <= 0.001f && fabsf(c->v_ref) < 0.005f) {
-        c->v_ref = 0.0f;
-    }
-
-    /* 4. Bù vị trí & vận tốc khối tâm (x_com, v_com) đồng bộ pha với vận tốc bánh xe */
+    /* 3. Bù vị trí & vận tốc khối tâm (x_com, v_com) đồng bộ pha với vận tốc bánh xe */
     float counts = 0.5f * ((float)l_tot_i + (float)r_tot_i);
     float cpr = (c->enc_cpr > 1.0f) ? c->enc_cpr : DEFAULT_ENC_CPR;
     float x_wheel = counts / cpr * TWO_PI * WHEEL_RADIUS_M;
@@ -354,80 +403,52 @@ static bool position_and_motion_loop(BalanceController_t *c, float dtp) {
     c->v_wheel += alpha * (raw_v_wheel - c->v_wheel);
     c->v += alpha * (raw_v_com - c->v);
 
-    /* 5. Ước lượng gia tốc tịnh tiến bánh xe (lọc thông thấp) cấp sang Kalman IMU */
+    /* 5. Ước lượng gia tốc tịnh tiến bánh xe (lọc thông thấp tau = 60 ms độc lập dtp) cấp sang Kalman IMU */
     float raw_a_wheel = (c->v_wheel - c->v_wheel_prev) / dtp;
     c->v_wheel_prev = c->v_wheel;
-    c->a_wheel_filt += 0.25f * (raw_a_wheel - c->a_wheel_filt);
+    float alpha_acc = dtp / (dtp + 0.060f);
+    c->a_wheel_filt += alpha_acc * (raw_a_wheel - c->a_wheel_filt);
     float a_imu_g = -(float)c->control_sign * (c->a_wheel_filt / GRAVITY_G);
     ICM20602_SetLinearAccel(c->imu, a_imu_g);
 
-    /* 6. Xác định chế độ DI CHUYỂN (gồm giai đoạn phanh) hay ĐỨNG YÊN */
-    bool cmd_active = (fabsf(c->v_cmd) > 0.001f) || (fabsf(c->v_ref) > 0.005f);
-    bool braking = false;
-    if (cmd_active) {
-        c->brake_ticks = 0U;
-    } else if (c->was_moving && fabsf(c->v) > MOTION_BRAKE_VEL_MPS && c->brake_ticks < MOTION_BRAKE_MAX_TICKS) {
-        c->brake_ticks++;
-        braking = true;
-    } else {
-        c->brake_ticks = 0U;
-    }
-    bool moving = cmd_active || braking;
-
-    if (moving) {
-        float vel_err = c->v_ref - c->v;
-        float p_term = MOTION_KP_VEL * vel_err;
-
-        if (!c->was_moving) {
-            /* Chuyển êm Đứng yên -> Di chuyển: khởi tạo tích phân vận tốc từ theta_ref hiện tại */
-            c->vel_integral = clampf(c->theta_ref - p_term,
-                                     -MOTION_VEL_INT_LIMIT, MOTION_VEL_INT_LIMIT);
-        } else if (cmd_active) {
-            float next_i = clampf(c->vel_integral + MOTION_KI_VEL * vel_err * dtp,
-                                  -MOTION_VEL_INT_LIMIT, MOTION_VEL_INT_LIMIT);
-            float cand = p_term + next_i;
-            if (!((cand > MOTION_TILT_MAX_DEG && vel_err > 0.0f) ||
-                  (cand < -MOTION_TILT_MAX_DEG && vel_err < 0.0f))) {
-                c->vel_integral = next_i;
-            }
-        } else {
-            /* Đang phanh cuối (v_ref == 0): xả mượt vel_integral về 0 thay vì tích lũy ngược chiều */
-            float bleed = clampf(4.0f * dtp, 0.0f, 0.30f);
-            c->vel_integral *= (1.0f - bleed);
-        }
-
+    /* 5. Tap-to-Step Anti-Overflow: kéo x_ref mượt về x_target trên nền Position-Hold PID thống nhất */
+    if (fabsf(c->x - c->x_ref) > POS_RUNAWAY_M) {
         c->x_ref = c->x;
-        float raw_theta = p_term + c->vel_integral;
-        c->theta_ref = clampf(raw_theta, -MOTION_TILT_MAX_DEG, MOTION_TILT_MAX_DEG);
-        if (fabsf(raw_theta) >= MOTION_TILT_MAX_DEG) {
-            c->sat_flags |= CTRL_SAT_THETA_REF;
-        }
-        c->was_moving = true;
-    } else {
-        if (c->was_moving) {
-            /* Sửa dứt điểm lỗi xe trôi ngược sau khi dừng:
-             * Chốt vị trí đứng mới tại x_com hiện tại và RESET pid_pos (integral = 0),
-             * tuyệt đối KHÔNG nạp góc nghiêng phanh động (theta_ref âm) vào pid_pos.integral. */
-            c->x_ref = c->x;
-            c->vel_integral = 0.0f;
-            PID_Reset(&c->pid_pos);
-            c->was_moving = false;
-        }
+        c->x_target = c->x;
+        c->v_ref = 0.0f;
+        c->v_cmd = 0.0f;
+        c->pid_pos.prev_error = 0.0f;
+    }
+    c->x_target = clampf(c->x_target, c->x - MOTION_STEP_MAX_LEAD_M, c->x + MOTION_STEP_MAX_LEAD_M);
 
-        if (fabsf(c->x - c->x_ref) > POS_RUNAWAY_M) {
-            c->x_ref = c->x;
-            c->pid_pos.prev_error = 0.0f;
-        } else {
-            c->x_ref = clampf(c->x_ref, c->x - MOTION_TRACK_ERR_MAX, c->x + MOTION_TRACK_ERR_MAX);
-        }
+    float prev_xr = c->x_ref;
+    float ramp_v = (c->step_ramp_mps > 0.05f) ? c->step_ramp_mps : MOTION_STEP_RAMP_MED_MPS;
+    float dx_max = ramp_v * dtp;
+    c->x_ref += clampf(c->x_target - c->x_ref, -dx_max, dx_max);
+    c->x_ref = clampf(c->x_ref, c->x - MOTION_TRACK_ERR_MAX, c->x + MOTION_TRACK_ERR_MAX);
+    c->v_ref = (c->x_ref - prev_xr) / dtp;
+    c->v_cmd = c->v_ref;
+    bool step_moving = (fabsf(c->x_target - c->x_ref) > 0.004f) || (fabsf(c->v_ref) > 0.005f);
+    c->was_moving = step_moving;
+    c->vel_integral = 0.0f;
+    c->brake_ticks = 0U;
 
-        /* PID giữ vị trí khối tâm tại x_ref (giữ nguyên kể cả khi quay tại chỗ A/D) */
-        PID_SetTarget(&c->pid_pos, c->x_ref);
-        float th = PID_ComputeWithDerivative(&c->pid_pos, c->x, -c->v, dtp);
-        c->theta_ref = clampf(th, -MAX_TARGET_ANGLE_DEG, MAX_TARGET_ANGLE_DEG);
-        if (fabsf(th) >= MAX_TARGET_ANGLE_DEG) {
-            c->sat_flags |= CTRL_SAT_THETA_REF;
-        }
+    /* PID giữ vị trí khối tâm bám x_ref (đóng băng Ki_pos khi |tilt| > POS_I_FREEZE_TILT_DEG) */
+    float tlim = step_moving ? MOTION_STEP_TILT_MAX_DEG : MAX_TARGET_ANGLE_DEG;
+    c->pid_pos.out_min = -tlim;
+    c->pid_pos.out_max = tlim;
+    PID_SetTarget(&c->pid_pos, c->x_ref);
+    float saved_pos_int = c->pid_pos.integral;
+    float v_deriv = MOTION_STEP_VFF_RATIO * c->v_ref - c->v;
+    float th = PID_ComputeWithDerivative(&c->pid_pos, c->x, v_deriv, dtp);
+    if (fabsf(tilt_deg) > POS_I_FREEZE_TILT_DEG) {
+        c->pid_pos.integral = saved_pos_int;
+        th = clampf(c->pid_pos.Kp * (c->x_ref - c->x) + c->pid_pos.Ki * c->pid_pos.integral +
+                    c->pid_pos.Kd * v_deriv, -tlim, tlim);
+    }
+    c->theta_ref = clampf(th, -tlim, tlim);
+    if (fabsf(th) >= (tlim - 1e-4f)) {
+        c->sat_flags |= CTRL_SAT_THETA_REF;
     }
     return true;
 }
@@ -461,18 +482,22 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
         return false;
     }
 
-    /* Tự trả tốc độ tiến/lùi về 0 và trả thẳng lái nếu nhả nút hoặc mất lệnh quá timeout */
-    if (fabsf(c->v_cmd) > 0.001f && (now_ms - c->last_speed_cmd_ms > MOTION_CMD_TIMEOUT_MS)) {
-        c->v_cmd = 0.0f;
-        if (fabsf(c->cmd_turn_pwm) < 1.0f) c->last_cmd = 'X';
+    /* Tự mở chốt giữ nút phòng khi mất byte nhả phím ('v'/'c') */
+    if (c->fb_btn_held && (now_ms - c->last_speed_cmd_ms > MOTION_BTN_RELEASE_MS)) {
+        c->fb_btn_held = false;
     }
-    if (fabsf(c->cmd_turn_pwm) > 1.0f && (now_ms - c->last_turn_cmd_ms > MOTION_TURN_TIMEOUT_MS)) {
-        c->cmd_turn_pwm = 0.0f;
-        if (fabsf(c->v_cmd) < 0.001f) c->last_cmd = 'X';
+    if (c->turn_btn_held && (now_ms - c->last_turn_cmd_ms > MOTION_BTN_RELEASE_MS)) {
+        c->turn_btn_held = false;
     }
 
     /* === 2. VÒNG NGOÀI: VỊ TRÍ KHỐI TÂM & DI CHUYỂN (~50 Hz, cộng dồn dt & tilt_rate thực tế) === */
     if (c->encoder_enabled) {
+        /* Làm mượt vận tốc trục bánh từ vòng 50 Hz lên 200 Hz (tau ~25 ms) cho bù Back-EMF */
+        if (c->motor != NULL && c->motor->enc_ready) {
+            c->v_wheel_fast += MOTION_EMF_FF_ALPHA * (c->v_wheel - c->v_wheel_fast);
+        } else {
+            c->v_wheel_fast = 0.0f;
+        }
         c->pos_dt_accum += dt;
         c->pos_rate_accum += tilt_rate * dt;
         if (++c->pos_counter >= POS_LOOP_DIVIDER) {
@@ -492,11 +517,14 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
         c->v_cmd = 0.0f;
         c->v_ref = 0.0f;
         c->theta_ref = 0.0f;
+        c->x_wheel_fast_prev = 0.0f;
+        c->v_wheel_fast = 0.0f;
+        c->emf_ff_pwm = 0.0f;
         c->pos_rate_accum = 0.0f;
         ICM20602_SetLinearAccel(c->imu, 0.0f);
     }
 
-    /* === 3. VÒNG TRONG: CÂN BẰNG GÓC PD (200 Hz / 5 ms) === */
+    /* === 3. VÒNG TRONG: CÂN BẰNG GÓC PD (200 Hz / 5 ms) + BÙ BACK-EMF SAU DEADBAND === */
     c->theta_ref_filt += MOTION_THETA_LPF_ALPHA * (c->theta_ref - c->theta_ref_filt);
     c->reason = "BALANCE";
     int effective = c->motor->limit - c->motor->deadband;
@@ -506,30 +534,85 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
     if (c->pid_angle.Ki <= 1e-6f) {
         c->pid_angle.integral = 0.0f;
     }
+    float angle_err = tilt - c->theta_ref_filt;
+    float extra_p = 0.0f;
+    if (DEFAULT_KP2_THRESH_DEG > 1e-4f && DEFAULT_KP2_MULT > 1.0f && fabsf(angle_err) > DEFAULT_KP2_THRESH_DEG) {
+        float excess = fabsf(angle_err) - DEFAULT_KP2_THRESH_DEG;
+        extra_p = (angle_err > 0.0f ? excess : -excess) * c->pid_angle.Kp * (DEFAULT_KP2_MULT - 1.0f);
+    }
     PID_SetTarget(&c->pid_angle, 0.0f);
-    c->output = PID_ComputeWithDerivative(&c->pid_angle, c->theta_ref_filt - tilt, tilt_rate, dt);
+    float raw_pid = PID_ComputeWithDerivative(&c->pid_angle, -angle_err, tilt_rate, dt);
+    if (extra_p != 0.0f) {
+        float unclamped = c->pid_angle.Kp * angle_err + c->pid_angle.Ki * c->pid_angle.integral +
+                          c->pid_angle.Kd * tilt_rate + extra_p;
+        c->output = clampf(unclamped, (float)-effective, (float)effective);
+    } else {
+        c->output = raw_pid;
+    }
+    /* Bù Back-EMF theo vận tốc bánh thực đã lọc + vùng chết 3 cm/s:
+     * - Đứng yên (|v_wheel| <= 3 cm/s) -> 0 tuyệt đối (không gây rung nền).
+     * - Bắt đầu bấm W/S (v_wheel = 0) -> 0 (không đánh nhau với lực nghiêng mũi -> hết delay).
+     * - Chạy nhanh & phanh dừng (|v_wheel| > 3 cm/s) -> giữ đủ lực bù Back-EMF chống bão hòa ngã ngửa. */
+    float v_ff_excess = 0.0f;
+    if (c->v_wheel_fast > MOTION_EMF_FF_DEADZONE_MPS) {
+        v_ff_excess = c->v_wheel_fast - MOTION_EMF_FF_DEADZONE_MPS;
+    } else if (c->v_wheel_fast < -MOTION_EMF_FF_DEADZONE_MPS) {
+        v_ff_excess = c->v_wheel_fast + MOTION_EMF_FF_DEADZONE_MPS;
+    }
+    c->emf_ff_pwm = c->encoder_enabled
+        ? clampf(MOTION_EMF_FF_PWM_PER_MPS * v_ff_excess,
+                 -MOTION_EMF_FF_MAX_PWM, MOTION_EMF_FF_MAX_PWM)
+        : 0.0f;
 
     if (fabsf(c->output) >= (float)(effective - 1)) {
         c->sat_flags |= CTRL_SAT_ANGLE_OUT;
+        if (++c->sat_ticks >= SAT_RUNAWAY_TICKS) {
+            BalanceController_EmergencyStop(c, "RUNAWAY_SAT");
+            return false;
+        }
+    } else {
+        c->sat_ticks = 0U;
     }
     if (c->pid_angle.Ki > 1e-6f && fabsf(c->pid_angle.integral) >= (ANGLE_INTEGRAL_LIMIT - 0.1f)) {
         c->sat_flags |= CTRL_SAT_ANGLE_INT;
     }
 
-    /* === 4. KHÓA HƯỚNG ĐI THẲNG & RẼ VI SAI BẰNG GYRO Z (Balance-Priority Yaw Mixer) === */
-    float yaw_cmd_dps = (MOTION_TURN_PWM > 1.0f)
-        ? ((c->cmd_turn_pwm / MOTION_TURN_PWM) * MOTION_TURN_RATE_DPS)
+    /* === 4. KHÓA HƯỚNG ĐI THẲNG & RẼ TỪNG BƯỚC THEO GÓC GYRO Z (Balance-Priority Yaw Mixer) === */
+    float yaw_rate_dps = isfinite(c->imu->gyro_rate_yaw)
+        ? ((float)DEFAULT_YAW_SIGN * c->imu->gyro_rate_yaw)
         : 0.0f;
+
+    if (fabsf(c->yaw_step_rem_deg) > 0.5f && (now_ms - c->yaw_step_start_ms > MOTION_STEP_YAW_TIMEOUT_MS)) {
+        c->yaw_step_rem_deg = 0.0f;
+        c->yaw_heading_err = 0.0f;
+    }
+
+    float yaw_cmd_dps = 0.0f;
+    if (fabsf(c->yaw_step_rem_deg) > 1.5f) {
+        float prev_rem = c->yaw_step_rem_deg;
+        c->yaw_step_rem_deg -= yaw_rate_dps * dt;
+        if ((prev_rem * c->yaw_step_rem_deg <= 0.0f) || (fabsf(c->yaw_step_rem_deg) <= 1.5f)) {
+            c->yaw_step_rem_deg = 0.0f;
+            c->yaw_heading_err = 0.0f;
+        } else {
+            float mag_dps = clampf(fabsf(c->yaw_step_rem_deg) * 3.0f, 45.0f, MOTION_TURN_RATE_DPS);
+            yaw_cmd_dps = (c->yaw_step_rem_deg > 0.0f) ? mag_dps : -mag_dps;
+        }
+    }
+
     c->yaw_rate_ref += MOTION_TURN_LPF_ALPHA * (yaw_cmd_dps - c->yaw_rate_ref);
     if (fabsf(yaw_cmd_dps) < 0.5f && fabsf(c->yaw_rate_ref) < 0.5f) {
         c->yaw_rate_ref = 0.0f;
     }
 
-    float yaw_rate_dps = isfinite(c->imu->gyro_rate_yaw)
-        ? ((float)DEFAULT_YAW_SIGN * c->imu->gyro_rate_yaw)
-        : 0.0f;
+    if (!c->was_moving && fabsf(c->yaw_step_rem_deg) <= 1.5f && !c->fb_btn_held && !c->turn_btn_held) {
+        c->last_cmd = 'X';
+    }
 
-    float headroom = (float)effective - fabsf(c->output);
+    float used_pwm = fabsf(c->output);
+    float combined_pwm = fabsf(c->output + c->emf_ff_pwm);
+    if (combined_pwm > used_pwm) used_pwm = combined_pwm;
+    float headroom = (float)effective - used_pwm;
     if (headroom < 0.0f) headroom = 0.0f;
 
     float turn_req = 0.0f;
@@ -571,9 +654,10 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
 
     int16_t pwm_left  = (int16_t)lroundf(c->output + turn_eff);
     int16_t pwm_right = (int16_t)lroundf(c->output - turn_eff);
+    int16_t ff_pwm    = (int16_t)lroundf(c->emf_ff_pwm);
     c->last_pwm_left = pwm_left;
     c->last_pwm_right = pwm_right;
-    if (!Motor_SetSpeed(c->motor, pwm_left, pwm_right)) {
+    if (!Motor_SetSpeedWithFeedforward(c->motor, pwm_left, pwm_right, ff_pwm)) {
         BalanceController_EmergencyStop(c, "MOTOR_CUT");
         return false;
     }
