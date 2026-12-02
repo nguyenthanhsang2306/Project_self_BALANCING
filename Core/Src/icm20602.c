@@ -38,8 +38,8 @@ static void dwt_delay_us(uint32_t us) {
 /* Giải phóng bus I2C1 khi ICM-20602 giữ SDA ở mức LOW (sau khi nhấn Reset hoặc nhiễu dây)
  * và khởi tạo lại ngoại vi I2C1 với Timing ổn định cho dây cắm jumper (~0.15 ms). */
 #ifndef UNIT_TEST
-static void i2c_bus_recover(I2C_HandleTypeDef *bus) {
-    if(!bus || bus->Instance!=I2C1) return;
+static bool i2c_bus_recover(I2C_HandleTypeDef *bus) {
+    if(!bus || bus->Instance!=I2C1) return false;
     GPIO_InitTypeDef g={0};
     __HAL_RCC_GPIOB_CLK_ENABLE();
 
@@ -93,9 +93,10 @@ static void i2c_bus_recover(I2C_HandleTypeDef *bus) {
     HAL_GPIO_Init(GPIOB,&g);
 
     bus->Init.Timing=IMU_I2C_TIMING;
-    (void)HAL_I2C_Init(bus);
-    (void)HAL_I2CEx_ConfigAnalogFilter(bus,I2C_ANALOGFILTER_ENABLE);
-    (void)HAL_I2CEx_ConfigDigitalFilter(bus,IMU_I2C_DNF);
+    if(HAL_I2C_Init(bus)!=HAL_OK) return false;
+    if(HAL_I2CEx_ConfigAnalogFilter(bus,I2C_ANALOGFILTER_ENABLE)!=HAL_OK) return false;
+    if(HAL_I2CEx_ConfigDigitalFilter(bus,IMU_I2C_DNF)!=HAL_OK) return false;
+    return true;
 }
 #endif
 
@@ -174,6 +175,85 @@ static bool i2c_mem_read_bounded_us(I2C_HandleTypeDef *bus, uint16_t dev_addr, u
                   I2C_CR2_RELOAD | I2C_CR2_RD_WRN | I2C_CR2_AUTOEND);
     return true;
 }
+
+/* Ghi 1 thanh ghi I2C ở mức thanh ghi với giới hạn thời gian cứng bằng DWT (us),
+ * dùng để đánh thức nóng ICM-20602 ngay trong chu kỳ 5 ms nếu sụt nguồn thoáng qua làm chip về SLEEP. */
+static bool i2c_mem_write_bounded_us(I2C_HandleTypeDef *bus, uint16_t dev_addr, uint8_t reg,
+                                     uint8_t val, uint32_t timeout_us) {
+    if (!bus || !bus->Instance) return false;
+    if ((DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0U) {
+        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    }
+
+    I2C_TypeDef *i2c = bus->Instance;
+    if ((i2c->ISR & I2C_ISR_BUSY) != 0U || bus->State != HAL_I2C_STATE_READY) {
+        return false;
+    }
+
+    const uint32_t err_mask = I2C_ISR_NACKF | I2C_ISR_BERR | I2C_ISR_ARLO | I2C_ISR_OVR;
+    const uint32_t max_cycles = (SystemCoreClock / 1000000U) * timeout_us;
+    const uint32_t t0 = DWT->CYCCNT;
+
+    i2c->ICR = I2C_ICR_STOPCF | I2C_ICR_NACKCF | I2C_ICR_BERRCF | I2C_ICR_ARLOCF | I2C_ICR_OVRCF;
+    i2c->CR2 = ((uint32_t)dev_addr & I2C_CR2_SADD) |
+               (2U << I2C_CR2_NBYTES_Pos) |
+               I2C_CR2_AUTOEND |
+               I2C_CR2_START;
+
+    while ((i2c->ISR & I2C_ISR_TXIS) == 0U) {
+        if ((i2c->ISR & err_mask) != 0U || (uint32_t)(DWT->CYCCNT - t0) > max_cycles) {
+            return i2c_abort_transfer(i2c, err_mask);
+        }
+    }
+    i2c->TXDR = reg;
+
+    while ((i2c->ISR & I2C_ISR_TXIS) == 0U) {
+        if ((i2c->ISR & err_mask) != 0U || (uint32_t)(DWT->CYCCNT - t0) > max_cycles) {
+            return i2c_abort_transfer(i2c, err_mask);
+        }
+    }
+    i2c->TXDR = val;
+
+    while ((i2c->ISR & I2C_ISR_STOPF) == 0U) {
+        if ((i2c->ISR & err_mask) != 0U || (uint32_t)(DWT->CYCCNT - t0) > max_cycles) {
+            return i2c_abort_transfer(i2c, err_mask);
+        }
+    }
+    i2c->ICR = I2C_ICR_STOPCF;
+    i2c->CR2 &= ~(I2C_CR2_SADD | I2C_CR2_HEAD10R | I2C_CR2_NBYTES |
+                  I2C_CR2_RELOAD | I2C_CR2_RD_WRN | I2C_CR2_AUTOEND);
+    return true;
+}
+
+static void icm20602_fast_wakeup_if_asleep(ICM20602_t *s) {
+    if (!s || !s->hi2c || !s->address) return;
+    uint8_t pwr1 = 0U, int_en = 0U;
+    bool ok_pwr = i2c_mem_read_bounded_us(s->hi2c, s->address, 0x6BU, &pwr1, 1U, 600U);
+    bool ok_int = ok_pwr && i2c_mem_read_bounded_us(s->hi2c, s->address, 0x38U, &int_en, 1U, 600U);
+    if (!ok_pwr) {
+        (void)i2c_bus_recover(s->hi2c);
+        return;
+    }
+    if (!ok_int || pwr1 != 0x01U || (int_en & 0x01U) == 0U) {
+        const uint8_t wake_regs[][2] = {
+            {0x6B, 0x01},
+            {0x70, 0x00},
+            {0x6C, 0x00},
+            {0x1A, (uint8_t)ICM20602_GYRO_DLPF_CFG},
+            {0x1D, (uint8_t)ICM20602_ACCEL_DLPF_CFG},
+            {0x19, 0x00},
+            {0x1B, 0x08},
+            {0x1C, 0x00},
+            {0x38, 0x01}
+        };
+        for (unsigned i = 0U; i < sizeof(wake_regs) / sizeof(wake_regs[0]); i++) {
+            if (!i2c_mem_write_bounded_us(s->hi2c, s->address, wake_regs[i][0], wake_regs[i][1], 600U)) {
+                break;
+            }
+        }
+    }
+}
 #endif
 
 static bool write_reg(ICM20602_t *s,uint8_t reg,uint8_t value) {
@@ -184,7 +264,7 @@ static bool write_reg(ICM20602_t *s,uint8_t reg,uint8_t value) {
     for(unsigned attempt=0;attempt<3U;attempt++) {
         if(HAL_I2C_Mem_Write(s->hi2c,s->address,reg,I2C_MEMADD_SIZE_8BIT,
                              &value,1,IMU_IO_TIMEOUT_MS)==HAL_OK) return true;
-        i2c_bus_recover(s->hi2c);
+        (void)i2c_bus_recover(s->hi2c);
     }
     return false;
 #endif
@@ -207,7 +287,7 @@ static bool read_regs(ICM20602_t *s,uint8_t reg,uint8_t *buf,uint16_t len) {
         if(i2c_mem_read_bounded_us(s->hi2c, s->address, reg, buf, len, IMU_RUNTIME_TIMEOUT_US)) {
             return true;
         }
-        i2c_bus_recover(s->hi2c);
+        (void)i2c_bus_recover(s->hi2c);
         uint32_t budget_cycles = (SystemCoreClock / 1000000U) * IMU_RETRY_BUDGET_US;
         if ((uint32_t)(DWT->CYCCNT - t0) < budget_cycles &&
             i2c_mem_read_bounded_us(s->hi2c, s->address, reg, buf, len, IMU_RUNTIME_TIMEOUT_US)) {
@@ -218,7 +298,7 @@ static bool read_regs(ICM20602_t *s,uint8_t reg,uint8_t *buf,uint16_t len) {
     for(unsigned attempt=0;attempt<2U;attempt++) {
         if(HAL_I2C_Mem_Read(s->hi2c,s->address,reg,I2C_MEMADD_SIZE_8BIT,
                             buf,len,IMU_IO_TIMEOUT_MS)==HAL_OK) return true;
-        i2c_bus_recover(s->hi2c);
+        (void)i2c_bus_recover(s->hi2c);
     }
     return false;
 #endif
@@ -257,7 +337,7 @@ bool ICM20602_Init(ICM20602_t *s,I2C_HandleTypeDef *bus) {
 #ifndef UNIT_TEST
     /* Đảm bảo ICM-20602 đã ổn định nguồn sau khi bật điện và làm sạch bus I2C */
     HAL_Delay(30);
-    i2c_bus_recover(bus);
+    (void)i2c_bus_recover(bus);
     const unsigned max_tries=5U;
 #else
     const unsigned max_tries=1U;
@@ -279,7 +359,7 @@ bool ICM20602_Init(ICM20602_t *s,I2C_HandleTypeDef *bus) {
         }
 #ifndef UNIT_TEST
         if(!s->address) {
-            i2c_bus_recover(bus);
+            (void)i2c_bus_recover(bus);
             HAL_Delay(20);
         }
 #endif
@@ -436,6 +516,112 @@ bool ICM20602_Calibrate(ICM20602_t *s,uint16_t samples) {
     s->ready=true; s->error="OK"; return true;
 }
 
+/* Tự động đánh thức & khôi phục ICM-20602 khi xe đang ở chế độ STOP/FAULT (motor đã tắt).
+ * Nếu dây vẫn lỏng/chưa trả lời WHO_AM_I thì thoát ngay < 1 ms không chặn vòng lặp;
+ * khi dây ăn điện lại thì khôi phục góc trực tiếp (kể cả khi đang cầm xe trên tay). */
+bool ICM20602_Recover(ICM20602_t *s,I2C_HandleTypeDef *bus) {
+    if(!s || !bus) return false;
+    uint8_t saved_axis=s->address?s->tilt_axis:(uint8_t)IMU_TILT_AXIS;
+#if !IMU_USE_FIXED_GYRO_BIAS
+    float saved_gx_off=s->gyro_x_offset;
+    float saved_gy_off=s->gyro_y_offset;
+    float saved_gz_off=s->gyro_z_offset;
+#endif
+#ifndef UNIT_TEST
+    (void)i2c_bus_recover(bus);
+#endif
+    uint16_t found_addr=0U;
+    uint8_t found_id=0U;
+    for(unsigned addr=0x68U;addr<=0x69U;addr++) {
+        uint8_t id=0U;
+        if(HAL_I2C_Mem_Read(bus,(uint16_t)(addr<<1),0x75U,I2C_MEMADD_SIZE_8BIT,
+                            &id,1U,2U)==HAL_OK &&
+           (id==0x12U || id==0x11U)) {
+            found_addr=(uint16_t)(addr<<1);
+            found_id=id;
+            break;
+        }
+    }
+    if(!found_addr) return false;
+
+    s->hi2c=bus;
+    s->address=found_addr;
+    s->whoami=found_id;
+    s->tilt_axis=saved_axis;
+    s->ready=false;
+
+    if(!write_reg(s,0x6B,0x01)) return fail(s,"IMU_CONFIG");
+    (void)write_reg(s,0x68,0x03);
+#ifndef UNIT_TEST
+    IWDG->KR = 0xAAAAU;
+#endif
+    HAL_Delay(15);
+
+    const uint8_t regs[][2]={
+        {0x70,0x00},
+        {0x6C,0x00},
+        {0x1A,(uint8_t)ICM20602_GYRO_DLPF_CFG},
+        {0x1D,(uint8_t)ICM20602_ACCEL_DLPF_CFG},
+        {0x19,0x00},
+        {0x1B,0x08},
+        {0x1C,0x00},
+        {0x23,0x00},
+        {0x6A,0x00},
+        {0x37,0x00},
+        {0x38,0x01}
+    };
+    for(unsigned i=0U;i<sizeof(regs)/sizeof(regs[0]);i++) {
+        if(!write_reg(s,regs[i][0],regs[i][1])) return fail(s,"IMU_CONFIG");
+    }
+#if IMU_USE_FIXED_GYRO_BIAS
+    s->gyro_x_offset=IMU_GYRO_X_OFFSET_LSB;
+    s->gyro_y_offset=IMU_GYRO_Y_OFFSET_LSB;
+    s->gyro_z_offset=IMU_GYRO_Z_OFFSET_LSB;
+#else
+    s->gyro_x_offset=saved_gx_off;
+    s->gyro_y_offset=saved_gy_off;
+    s->gyro_z_offset=saved_gz_off;
+#endif
+#ifndef UNIT_TEST
+    IWDG->KR = 0xAAAAU;
+#endif
+    HAL_Delay(15);
+
+    float ax_sum=0.0f,ay_sum=0.0f,az_sum=0.0f;
+    unsigned valid=0U;
+    for(unsigned i=0U;i<6U;i++) {
+#ifndef UNIT_TEST
+        IWDG->KR = 0xAAAAU;
+#endif
+        if(ICM20602_ReadData(s) && s->last_data_ready) {
+            ax_sum+=s->ax;
+            ay_sum+=s->ay;
+            az_sum+=s->az;
+            valid++;
+        }
+        HAL_Delay(2);
+    }
+    if(valid<3U) return fail(s,"IMU_STALE");
+
+    float inv=1.0f/(float)valid;
+    float ax_m=ax_sum*inv,ay_m=ay_sum*inv,az_m=az_sum*inv;
+    float norm=sqrtf(ax_m*ax_m+ay_m*ay_m+az_m*az_m);
+    if(!isfinite(norm) || norm<0.50f || norm>1.50f) return fail(s,"IMU_ACC_ERR");
+
+    memset(&s->kalman,0,sizeof(s->kalman));
+    s->pitch_acc=s->pitch_kalman=s->kalman.angle=tilt(s,ax_m,ay_m,az_m);
+    s->gyro_rate_pitch=(s->tilt_axis==0U)?s->gx:s->gy;
+    s->gyro_rate_yaw=s->gz;
+    s->lin_acc_g=0.0f;
+    s->last_sample_ms=HAL_GetTick();
+    s->sample_age_ms=0U;
+    s->consecutive_miss=0U;
+    s->last_read_fresh=true;
+    s->ready=true;
+    s->error="OK";
+    return true;
+}
+
 bool ICM20602_UpdateAngle(ICM20602_t *s,float dt) {
     if(!s->ready) return false;
     if(!isfinite(dt) || dt<0.001f || dt>0.050f) dt = 0.005f;
@@ -447,10 +633,16 @@ bool ICM20602_UpdateAngle(ICM20602_t *s,float dt) {
         s->i2c_err_count++;
         if(s->consecutive_miss < 255U) s->consecutive_miss++;
         s->sample_age_ms = now - s->last_sample_ms;
+#ifndef UNIT_TEST
+        /* Nếu mất DATA_RDY 2 chu kỳ liên tiếp (10 ms), kiểm tra và đánh thức nóng nếu chip bị về SLEEP */
+        if(s->consecutive_miss == 2U) {
+            icm20602_fast_wakeup_if_asleep(s);
+        }
+#endif
 
-        /* Chỉ cho phép dự đoán tối đa IMU_MAX_CONSEC_MISS (3 chu kỳ = 15 ms) và tuổi mẫu <= 20 ms */
+        /* Chỉ cho phép dự đoán tối đa IMU_MAX_CONSEC_MISS (6 chu kỳ = 30 ms) và tuổi mẫu <= 35 ms */
         if(s->consecutive_miss <= IMU_MAX_CONSEC_MISS && s->sample_age_ms <= IMU_MAX_AGE_MS) {
-            s->kalman.angle = wrap(s->kalman.angle + dt * (s->gyro_rate_pitch - s->kalman.bias));
+            s->kalman.angle = wrap(s->kalman.angle + dt * s->gyro_rate_pitch);
             s->pitch_kalman = s->kalman.angle;
             return true;
         }
@@ -461,16 +653,17 @@ bool ICM20602_UpdateAngle(ICM20602_t *s,float dt) {
     if(s->gy >  480.0f) s->gy =  480.0f; else if(s->gy < -480.0f) s->gy = -480.0f;
     if(s->gz >  480.0f) s->gz =  480.0f; else if(s->gz < -480.0f) s->gz = -480.0f;
 
-    float raw_rate=(s->tilt_axis==0)?s->gx:s->gy;
-    s->gyro_rate_pitch=(s->sample_count==0)
-        ? raw_rate
-        : (GYRO_LPF_ALPHA*raw_rate + (1.0f-GYRO_LPF_ALPHA)*s->gyro_rate_pitch);
-    s->gyro_rate_yaw=(s->sample_count==0)
+    Kalman_t *k = &s->kalman;
+    float raw_rate = (s->tilt_axis == 0) ? s->gx : s->gy;
+    float unbiased_rate = raw_rate - k->bias;
+    s->gyro_rate_pitch = (s->sample_count == 0)
+        ? unbiased_rate
+        : (GYRO_LPF_ALPHA * unbiased_rate + (1.0f - GYRO_LPF_ALPHA) * s->gyro_rate_pitch);
+    s->gyro_rate_yaw = (s->sample_count == 0)
         ? s->gz
-        : (GYRO_LPF_ALPHA*s->gz + (1.0f-GYRO_LPF_ALPHA)*s->gyro_rate_yaw);
+        : (GYRO_LPF_ALPHA * s->gz + (1.0f - GYRO_LPF_ALPHA) * s->gyro_rate_yaw);
 
-    Kalman_t *k=&s->kalman;
-    k->angle=wrap(k->angle+dt*(raw_rate-k->bias));
+    k->angle = wrap(k->angle + dt * unbiased_rate);
     k->P[0][0]+=dt*(dt*k->P[1][1]-k->P[0][1]-k->P[1][0]+0.001f);
     k->P[0][1]-=dt*k->P[1][1]; k->P[1][0]-=dt*k->P[1][1]; k->P[1][1]+=0.003f*dt;
 

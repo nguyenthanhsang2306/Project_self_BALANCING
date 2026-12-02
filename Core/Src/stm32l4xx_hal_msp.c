@@ -181,9 +181,11 @@ void HAL_TIM_Base_MspInit(TIM_HandleTypeDef* htim_base)
     /* USER CODE BEGIN TIM6_MspInit 0 */
 
     /* USER CODE END TIM6_MspInit 0 */
-    /* Peripheral clock enable (TIM6 dùng cờ UIF polling, không bật ngắt IRQ) */
+    /* Peripheral clock enable */
     __HAL_RCC_TIM6_CLK_ENABLE();
-    HAL_NVIC_DisableIRQ(TIM6_DAC_IRQn);
+    /* TIM6 interrupt Init */
+    HAL_NVIC_SetPriority(TIM6_DAC_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(TIM6_DAC_IRQn);
     /* USER CODE BEGIN TIM6_MspInit 1 */
 
     /* USER CODE END TIM6_MspInit 1 */
@@ -208,7 +210,7 @@ void HAL_TIM_MspPostInit(TIM_HandleTypeDef* htim)
     GPIO_InitStruct.Pin = GPIO_PIN_8|GPIO_PIN_9;
     GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
     GPIO_InitStruct.Alternate = GPIO_AF1_TIM1;
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
@@ -337,6 +339,36 @@ void HAL_UART_MspDeInit(UART_HandleTypeDef* huart)
 }
 
 /* USER CODE BEGIN 1 */
+void LPUART1_MspInit_Custom(void)
+{
+  RCC_PeriphCLKInitTypeDef lpuart_clk = {0};
+  GPIO_InitTypeDef lpuart_gpio = {0};
+
+  lpuart_clk.PeriphClockSelection = RCC_PERIPHCLK_LPUART1;
+  lpuart_clk.Lpuart1ClockSelection = RCC_LPUART1CLKSOURCE_PCLK1;
+  if (HAL_RCCEx_PeriphCLKConfig(&lpuart_clk) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  __HAL_RCC_LPUART1_CLK_ENABLE();
+  __HAL_RCC_GPIOB_CLK_ENABLE();
+  __HAL_RCC_GPIOC_CLK_ENABLE();
+
+  lpuart_gpio.Pin = GPIO_PIN_1;
+  lpuart_gpio.Mode = GPIO_MODE_AF_PP;
+  lpuart_gpio.Pull = GPIO_PULLUP;
+  lpuart_gpio.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+  lpuart_gpio.Alternate = GPIO_AF8_LPUART1;
+  HAL_GPIO_Init(GPIOC, &lpuart_gpio);
+
+  lpuart_gpio.Pin = GPIO_PIN_10;
+  HAL_GPIO_Init(GPIOB, &lpuart_gpio);
+
+  HAL_NVIC_SetPriority(LPUART1_IRQn, 1, 0);
+  HAL_NVIC_EnableIRQ(LPUART1_IRQn);
+}
+
 void HAL_TIM_Encoder_MspInit(TIM_HandleTypeDef* htim_encoder)
 {
   GPIO_InitTypeDef GPIO_InitStruct = {0};

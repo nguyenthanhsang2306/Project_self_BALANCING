@@ -41,7 +41,7 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN PV */
-
+volatile FaultInfo_t g_last_fault = {0};
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -51,14 +51,33 @@
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
+static void Capture_FaultState(uint32_t fault_type)
+{
+  /* Cut TB6612FNG STBY (PC0) and TIM1 PWM outputs immediately in hardware */
+  __HAL_RCC_GPIOC_CLK_ENABLE();
+  GPIOC->BSRR = ((uint32_t)GPIO_PIN_0 << 16U);
+  if ((RCC->APB2ENR & RCC_APB2ENR_TIM1EN) != 0U)
+  {
+    TIM1->BDTR &= ~TIM_BDTR_MOE;
+    TIM1->CCR1 = 0U;
+    TIM1->CCR2 = 0U;
+  }
+  g_last_fault.fault_type = fault_type;
+  g_last_fault.rcc_csr = RCC->CSR;
+  g_last_fault.cfsr = SCB->CFSR;
+  g_last_fault.hfsr = SCB->HFSR;
+  g_last_fault.dfsr = SCB->DFSR;
+  g_last_fault.afsr = SCB->AFSR;
+  g_last_fault.mmfar = SCB->MMFAR;
+  g_last_fault.bfar = SCB->BFAR;
+}
 /* USER CODE END 0 */
 
 /* External variables --------------------------------------------------------*/
 extern TIM_HandleTypeDef htim6;
 extern UART_HandleTypeDef huart2;
 /* USER CODE BEGIN EV */
-
+extern UART_HandleTypeDef hlpuart1;
 /* USER CODE END EV */
 
 /******************************************************************************/
@@ -70,8 +89,7 @@ extern UART_HandleTypeDef huart2;
 void NMI_Handler(void)
 {
   /* USER CODE BEGIN NonMaskableInt_IRQn 0 */
-  __HAL_RCC_GPIOC_CLK_ENABLE();
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_0, GPIO_PIN_RESET);
+  Capture_FaultState(1U);
   /* USER CODE END NonMaskableInt_IRQn 0 */
   /* USER CODE BEGIN NonMaskableInt_IRQn 1 */
    while (1)
@@ -86,8 +104,7 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
-  __HAL_RCC_GPIOC_CLK_ENABLE();
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_0, GPIO_PIN_RESET);
+  Capture_FaultState(2U);
   /* USER CODE END HardFault_IRQn 0 */
   while (1)
   {
@@ -102,8 +119,7 @@ void HardFault_Handler(void)
 void MemManage_Handler(void)
 {
   /* USER CODE BEGIN MemoryManagement_IRQn 0 */
-  __HAL_RCC_GPIOC_CLK_ENABLE();
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_0, GPIO_PIN_RESET);
+  Capture_FaultState(3U);
   /* USER CODE END MemoryManagement_IRQn 0 */
   while (1)
   {
@@ -118,8 +134,7 @@ void MemManage_Handler(void)
 void BusFault_Handler(void)
 {
   /* USER CODE BEGIN BusFault_IRQn 0 */
-  __HAL_RCC_GPIOC_CLK_ENABLE();
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_0, GPIO_PIN_RESET);
+  Capture_FaultState(4U);
   /* USER CODE END BusFault_IRQn 0 */
   while (1)
   {
@@ -134,8 +149,7 @@ void BusFault_Handler(void)
 void UsageFault_Handler(void)
 {
   /* USER CODE BEGIN UsageFault_IRQn 0 */
-  __HAL_RCC_GPIOC_CLK_ENABLE();
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_0, GPIO_PIN_RESET);
+  Capture_FaultState(5U);
   /* USER CODE END UsageFault_IRQn 0 */
   while (1)
   {
@@ -210,8 +224,7 @@ void SysTick_Handler(void)
 void USART2_IRQHandler(void)
 {
   /* USER CODE BEGIN USART2_IRQn 0 */
-  App_UART_RxIRQ(USART2);
-  return;
+
   /* USER CODE END USART2_IRQn 0 */
   HAL_UART_IRQHandler(&huart2);
   /* USER CODE BEGIN USART2_IRQn 1 */
@@ -234,5 +247,8 @@ void TIM6_DAC_IRQHandler(void)
 }
 
 /* USER CODE BEGIN 1 */
-
+void LPUART1_IRQHandler(void)
+{
+  HAL_UART_IRQHandler(&hlpuart1);
+}
 /* USER CODE END 1 */

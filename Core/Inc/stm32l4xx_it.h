@@ -32,7 +32,16 @@ extern "C" {
 
 /* Exported types ------------------------------------------------------------*/
 /* USER CODE BEGIN ET */
-
+typedef struct {
+  uint32_t fault_type; /* 1:NMI, 2:HardFault, 3:MemManage, 4:BusFault, 5:UsageFault */
+  uint32_t rcc_csr;
+  uint32_t cfsr;
+  uint32_t hfsr;
+  uint32_t dfsr;
+  uint32_t afsr;
+  uint32_t mmfar;
+  uint32_t bfar;
+} FaultInfo_t;
 /* USER CODE END ET */
 
 /* Exported constants --------------------------------------------------------*/
@@ -55,8 +64,11 @@ void SVC_Handler(void);
 void DebugMon_Handler(void);
 void PendSV_Handler(void);
 void SysTick_Handler(void);
+void USART2_IRQHandler(void);
+void TIM6_DAC_IRQHandler(void);
 /* USER CODE BEGIN EFP */
-
+extern volatile FaultInfo_t g_last_fault;
+void LPUART1_IRQHandler(void);
 /* USER CODE END EFP */
 
 #ifdef __cplusplus
