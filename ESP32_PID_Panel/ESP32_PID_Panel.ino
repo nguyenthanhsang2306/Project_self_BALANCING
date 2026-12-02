@@ -127,7 +127,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
       <button class="btn green" onclick="sendCmd('ARM')">ARM (Cân bằng)</button>
       <button class="btn amber" onclick="sendCmd('C')">Calib (C)</button>
       <button class="btn purple" onclick="sendCmd('SETZERO')">SetZero</button>
-      <button class="btn blue" id="btnLogToggle" onclick="toggleStream()">LOG: 5Hz</button>
+      <button class="btn blue" id="btnLogToggle" onclick="toggleStream()">LOG: 100Hz</button>
     </div>
     <div class="badges">
       <span id="wsBadge" class="badge warn">WS: Đang kết nối...</span>
@@ -160,8 +160,8 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
       <button class="btn purple" onclick="applyPidLegacy()">3. PID Chuẩn cũ (MODE 0)</button>
     </div>
     <p class="hint">
-      • <b>PPO v3 Chuẩn</b>: MODE=3, ENC=1, DEAD=125, RAMP=45, BOOST=1.00, LPF=0.50.<br>
-      • <b>PPO v3 Dịu</b>: MODE=3, ENC=1, DEAD=125, RAMP=45, BOOST=0.85, LPF=0.50 (giảm giật nếu xe quá nhạy).<br>
+      • <b>PPO v3 Chuẩn</b>: MODE=3, ENC=1, DEAD=85, RAMP=90, BOOST=1.00, LPF=0.70, ZERO=5.15.<br>
+      • <b>PPO v3 Dịu</b>: MODE=3, ENC=1, DEAD=85, RAMP=90, BOOST=0.85, LPF=0.70 (giảm giật nếu xe quá nhạy).<br>
       • <b>PID Chuẩn cũ</b>: MODE=0, ENC=1, DEAD=85, RAMP=90 (chế độ PID dự phòng).
     </p>
   </div>
@@ -171,7 +171,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
     <div class="field-row">
       <label>ZERO (°)</label>
-      <input id="fZero" type="number" step="0.05" value="4.50">
+      <input id="fZero" type="number" step="0.05" value="5.15">
       <button class="btn sm" onclick="nudgeZero(-0.5)">-0.5</button>
       <button class="btn sm" onclick="nudgeZero(-0.1)">-0.1</button>
       <button class="btn sm" onclick="nudgeZero(0.1)">+0.1</button>
@@ -207,10 +207,10 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
     <div class="field-row">
       <label>DEAD</label>
-      <input id="fDead" type="number" step="5" value="125">
+      <input id="fDead" type="number" step="5" value="85">
       <button class="btn sm blue" onclick="sendCmd('DEAD '+val('fDead'))">Gửi</button>
       <label style="min-width:44px;margin-left:4px;">RAMP</label>
-      <input id="fRamp" type="number" step="5" value="45">
+      <input id="fRamp" type="number" step="5" value="90">
       <button class="btn sm blue" onclick="sendCmd('RAMP '+val('fRamp'))">Gửi</button>
     </div>
 
@@ -220,7 +220,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
       <input id="fBoost" type="number" step="0.05" value="1.00" title="0.50..1.50">
       <button class="btn sm blue" onclick="sendCmd('BOOST '+val('fBoost'))">Gửi</button>
       <label style="min-width:auto;margin-left:4px;">LPF</label>
-      <input id="fLpf" type="number" step="0.05" value="0.50" title="0.10..1.00">
+      <input id="fLpf" type="number" step="0.05" value="0.70" title="0.10..1.00">
       <button class="btn sm blue" onclick="sendCmd('LPF '+val('fLpf'))">Gửi</button>
     </div>
 
@@ -280,7 +280,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 <script>
   let ws = null;
   let reconnectTimer = null;
-  let logMode = 1; // 0=OFF, 1=5Hz (LOG 1), 2=50Hz (LOG 2), 3=100Hz (LOG 3)
+  let logMode = 3; // 0=OFF, 1=5Hz (LOG 1), 2=50Hz (LOG 2), 3=100Hz (LOG 3)
   let logPaused = false;
   let lastFastStatMs = 0;
   const MAX_LOG_LINES = 6000;
@@ -478,10 +478,10 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
     }, idx * 90));
   }
   function applyPpoStd() {
-    sendBatch(["MODE 3", "ENC 1", "DEAD 125", "RAMP 45", "BOOST 1.00", "LPF 0.50"]);
+    sendBatch(["MODE 3", "ENC 1", "DEAD 85", "RAMP 90", "BOOST 1.00", "LPF 0.70"]);
   }
   function applyPpoSoft() {
-    sendBatch(["MODE 3", "ENC 1", "DEAD 125", "RAMP 45", "BOOST 0.85", "LPF 0.50"]);
+    sendBatch(["MODE 3", "ENC 1", "DEAD 85", "RAMP 90", "BOOST 0.85", "LPF 0.70"]);
   }
   function applyPidLegacy() {
     sendBatch(["MODE 0", "ENC 1", "DEAD 85", "RAMP 90"]);
@@ -885,4 +885,4 @@ void loop() {
     scheduleWsBroadcast();
   }
   delay(2);
-}
+}
