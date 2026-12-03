@@ -1,19 +1,23 @@
 # HƯỚNG DẪN DÙNG ESP32-C6 / ESP32-S3 ĐIỀU KHIỂN XE CÂN BẰNG (`Project_Motion`)
 
-Tài liệu hướng dẫn kết nối **ESP32-C6** (hoặc **ESP32-S3**) làm Web Server phát WiFi để điều khiển xe tự cân bằng **STM32L476RG (`Project_Motion`)** qua điện thoại.
+Tài liệu hướng dẫn kết nối **ESP32-C6 SuperMini** (hoặc **ESP32-S3 SuperMini**) làm Web Server phát WiFi để điều khiển xe tự cân bằng **STM32L476RG (`Project_Motion`)** qua điện thoại.
 
 ---
 
 ## 1. Sơ đồ đấu nối dây giữa ESP32-C6 / ESP32-S3 và STM32 Nucleo-L476RG
 
-Chỉ cần **4 sợi dây Dupont** nối giữa 2 bo mạch đúng như bảng của bạn:
+Chỉ cần **4 sợi dây Dupont** nối giữa 2 bo mạch đúng như bảng dưới đây:
 
-| Chân trên ESP32-C6 / ESP32-S3 | Chân trên STM32 Nucleo-L476RG | Chức năng |
-| :--- | :--- | :--- |
-| **5V / VIN / VBUS** | Lỗ **5V** (thanh nguồn CN6 bên trái Nucleo) | Cấp nguồn nuôi bo ESP32-C6 |
-| **GND** | Lỗ **GND** (trên board STM32 Nucleo) | Nối chung đất Mass |
-| **GPIO 18** hoặc chân **`TX` (GPIO 16)** | Lỗ **`D6`** (chân `PB10` / RX `LPUART1` của STM32) | ESP32-C6 truyền lệnh sang STM32 |
-| **GPIO 17 (`RX`)** | Lỗ **`A4`** (chân `PC1` / TX `LPUART1` của STM32) | ESP32-C6 nhận phản hồi góc nghiêng từ STM32 |
+| Chân trên ESP32-C6 (mặc định) | Chân trên ESP32-S3 SuperMini | Chân trên STM32 Nucleo-L476RG | Chức năng |
+| :--- | :--- | :--- | :--- |
+| **5V / VIN / VBUS** | **5V** | Lỗ **5V** (thanh nguồn CN6 bên trái Nucleo) | Cấp nguồn nuôi bo ESP32 |
+| **GND** | **GND** | Lỗ **GND** (trên board STM32 Nucleo) | Nối chung đất Mass |
+| **GPIO 18** hoặc **`TX` (GPIO 16)** | **GPIO 7** (`TX UART1`) | Lỗ **`D6`** (chân `PB10` / RX `LPUART1` của STM32) | ESP32 truyền lệnh sang STM32 |
+| **GPIO 17 (`RX`)** | **GPIO 6** (`RX UART1`) | Lỗ **`A4`** (chân `PC1` / TX `LPUART1` của STM32) | ESP32 nhận phản hồi từ STM32 |
+
+> **💡 Lưu ý nhanh theo từng bo:**
+> * **ESP32-C6 SuperMini (khuyên dùng mặc định):** Tự đồng bộ tín hiệu TX ra cả `GPIO 18` lẫn chân in `TX` (`GPIO 16`); đèn trạng thái dùng `GPIO 15`.
+> * **ESP32-S3 SuperMini (tự chuyển chân khi chọn board `ESP32S3 Dev Module`):** Dùng `GPIO 6 (RX)` / `GPIO 7 (TX)` thay vì `GPIO 43/44` để tránh ROM boot log gửi nhầm byte sang STM32; LED RGB trên `GPIO 48` (đổi `RGB_LED_PIN = 21` nếu dùng Waveshare ESP32-S3-Zero).
 
 > **💡 Mẹo phần cứng cực kỳ quan trọng trên bo STM32 Nucleo-64 (`NUCLEO-L476RG`):**
 > * Trên một số bo Nucleo-L476RG xuất xưởng, lỗ **D0 (`PA3`)** và **D1 (`PA2`)** trên hàng rào Arduino bị ngắt mặc định bởi 2 cầu chì hàn **`SB62` / `SB63`** ở mặt dưới bo (vì `PA2`/`PA3` đang nối vào chip nạp ST-Link).
@@ -24,13 +28,13 @@ Chỉ cần **4 sợi dây Dupont** nối giữa 2 bo mạch đúng như bảng 
 
 ---
 
-## 2. Cách nạp code cho ESP32-C6 trên Arduino IDE
+## 2. Cách nạp code cho ESP32-C6 / ESP32-S3 trên Arduino IDE
 
 1. Mở file [`ESP32_WiFi_Controller.ino`](ESP32_WiFi_Controller/ESP32_WiFi_Controller.ino).
-   *(Code dùng `UART1` với `RX = GPIO 17`, `TX = GPIO 18` và WebSocket `<esp_http_server.h>` có sẵn trong ESP32 Arduino Core 3.x, không cần cài thư viện ngoài).*
+   *(Code tự nhận chip qua `#if defined(CONFIG_IDF_TARGET_ESP32S3)` và dùng `<esp_http_server.h>` có sẵn trong ESP32 Arduino Core 3.x, không cần cài thư viện ngoài).*
 2. Trong Arduino IDE:
-   * Vào **Tools** $\rightarrow$ **Board** $\rightarrow$ **esp32** $\rightarrow$ chọn **`ESP32C6 Dev Module`** (hoặc `ESP32S3 Dev Module` nếu dùng S3).
-   * Vào **Tools** $\rightarrow$ **Port** $\rightarrow$ chọn cổng COM của ESP32-C6.
+   * Vào **Tools** $\rightarrow$ **Board** $\rightarrow$ **esp32** $\rightarrow$ chọn **`ESP32C6 Dev Module`** *(hoặc `ESP32S3 Dev Module` với Flash `4MB`, PSRAM `Disabled`, `USB CDC On Boot: Enabled` nếu dùng S3)*.
+   * Vào **Tools** $\rightarrow$ **Port** $\rightarrow$ chọn cổng COM của ESP32.
    * Bấm **Upload**.
 
 ---
@@ -40,9 +44,9 @@ Chỉ cần **4 sợi dây Dupont** nối giữa 2 bo mạch đúng như bảng 
 1. Trong STM32CubeIDE, mở dự án **`Project_Motion`** (hoặc **`Project_Self_PID`** nếu chỉ thử đứng yên tại chỗ).
 2. Chọn **Project $\rightarrow$ Clean...** rồi bấm **Build (biểu tượng cái búa)** và **Run / Debug** để nạp vào mạch STM32.
 3. Ngay khi cấp nguồn:
-   * Đặt xe nằm yên hoàn toàn khoảng **0.7–1 giây** để **ICM-20602** hiệu chuẩn sạch (`300` mẫu kèm kiểm tra đứng yên `IMU_MOVING`), sau đó xe giữ an toàn ở trạng thái **`DISARMED`** (`STBY = LOW`, motor tắt).
-   * Đèn xanh `LD2`: **nháy chậm (500 ms)** = đã calib xong đang chờ lệnh **`MỞ KHÓA / ARM ('r')`**, **sáng đứng** = đang cân bằng (`BALANCE`), **nháy nhanh (40 ms)** = đang nhận lệnh `W/A/S/D`, **tắt** = đang chốt lỗi an toàn (`FALL_LATCH` / `WEB_ESTOP` / `LOOP_WDT` / `IMU_FAULT` / `ENC_LOSS`).
-   * Bấm giữ nút xanh **`B1`** trên bo STM32 để ngắt motor ngay, hiệu chuẩn lại ICM-20602 (giữ nguyên mốc `DEFAULT_ZERO_DEG = +1.50f` khi `B1_CAPTURE_ZERO_ENABLE = 0`) và xóa chốt lỗi. Nút **Calib IMU (`i`)** và **Set Zero (`z`)** trên Web cũng chỉ chạy được khi xe đang dừng / nằm nghỉ.
+   * Đặt xe nằm yên khoảng **0.5 giây** để MPU6050 tự hiệu chuẩn nhanh.
+   * Đèn xanh `LD2`: **sáng đứng** = đang cân bằng (`BALANCE`), **nháy chậm** = chờ dựng xe (`FALL_WAIT`), **tắt** = chốt lỗi an toàn (`MOTOR_CUT` / `IMU_FAULT` / `WEB_ESTOP`).
+   * Bấm giữ nút xanh **`B1`** trên bo STM32 để ngắt motor ngay, hiệu chuẩn lại MPU6050 (giữ nguyên mốc `DEFAULT_ZERO_DEG = -3.65f` khi `B1_CAPTURE_ZERO_ENABLE = 0`) và xóa chốt lỗi. Nút **Calib IMU (`i`)** và **Set Zero (`z`)** trên Web cũng chỉ chạy được khi xe đang dừng / nằm nghỉ.
 
 ---
 

@@ -2,10 +2,12 @@
 #include <driver/gpio.h>
 #include <esp_http_server.h>
 #include <esp_log.h>
-#include <esp_rom_gpio.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
+#include <esp_rom_gpio.h>
 #include <soc/uart_periph.h>
+#endif
 #include <string.h>
 #include <unistd.h>
 
@@ -16,20 +18,41 @@ static const char *AP_SSID = "XE_CAN_BANG_WIFI";
 static const char *AP_PASS = "12345678";
 
 // =========================================================================
-// UART & Pin Configuration (ESP32-C6 SuperMini <-> STM32L476RG)
-//   MAC DINH: ESP32 RX (GPIO17) <-> STM32 TX (A4/PC1 hoac PA2)
-//             ESP32 TX (GPIO18 va dong bo ra chan in "TX" GPIO16) <-> STM32 RX (D6/PB10 hoac PA3)
-//             GND <-> GND
+// UART & Pin Configuration (Ho tro tu dong ESP32-C6 SuperMini & ESP32-S3 SuperMini)
+//   - ESP32-C6 SuperMini (mac dinh):
+//       ESP32 RX (GPIO17) <-> STM32 TX (A4/PC1 hoac PA2)
+//       ESP32 TX (GPIO18 va dong bo ra chan in "TX" GPIO16) <-> STM32 RX (D6/PB10 hoac PA3)
+//       LED: GPIO15
+//   - ESP32-S3 SuperMini:
+//       ESP32-S3 RX (GPIO6) <-> STM32 TX (A4/PC1 hoac PA2)
+//       ESP32-S3 TX (GPIO7) <-> STM32 RX (D6/PB10 hoac PA3)
+//       LED RGB: GPIO48 (doi thanh 21 neu dung Waveshare ESP32-S3-Zero)
+//   5V <-> 5V, GND <-> GND
 // =========================================================================
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+static const int RX_PIN = 6;
+static const int TX_PIN = 7;
+static const uint8_t RGB_LED_PIN = 48;
+#else
 static const int RX_PIN = 17;
 static const int TX_PIN = 18;
 static const int TX0_ALT_PIN = 16;
 static const int LED_BUILTIN_C6 = 15;
+#endif
 static const unsigned long CMD_WATCHDOG_MS = 450UL;
 
 HardwareSerial stm32Serial(1);
 static httpd_handle_t httpServer = nullptr;
 static SemaphoreHandle_t stateMutex = nullptr;
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+enum LedState : uint8_t {
+  LED_IDLE = 0,
+  LED_CMD_A,
+  LED_CMD_B,
+  LED_ESTOP
+};
+#endif
 
 // Driving & diagnostic state (protected by stateMutex)
 static bool driveFB = false;
@@ -40,8 +63,13 @@ static uint32_t txCmdCount = 0;
 static uint32_t rxByteCount = 0;
 static char lastTxCmd = 'X';
 static bool hasRealStat = false;
+static bool statPending = false;
 static bool diagPending = false;
 static unsigned long lastDiagMs = 0;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+static LedState ledState = LED_IDLE;
+static bool ledDirty = true;
+#endif
 
 // Latest telemetry line from STM32 (protected by stateMutex)
 static char uartRxBuf[200];
@@ -157,9 +185,9 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="row-btns">
-    <button class="tier-btn" id="t1" onclick="setTier('1')">Cham<br><small>0.14 m/s</small></button>
-    <button class="tier-btn sel" id="t2" onclick="setTier('2')">Vua<br><small>0.22 m/s</small></button>
-    <button class="tier-btn" id="t3" onclick="setTier('3')">Nhanh<br><small>0.30 m/s</small></button>
+    <button class="tier-btn" id="t1" onclick="setTier('1')">Cham<br><small>0.06 m/s</small></button>
+    <button class="tier-btn sel" id="t2" onclick="setTier('2')">Vua<br><small>0.08 m/s</small></button>
+    <button class="tier-btn" id="t3" onclick="setTier('3')">Nhanh<br><small>0.10 m/s</small></button>
   </div>
 
   <div class="dpad">
@@ -185,14 +213,15 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="hint" id="hintBox">
-    Giu nut de chay, tha nut de dung ngay. Khi giu nut, Web tu gui lai chinh lenh w/s/a/d moi 150ms de mat 1 byte van tu khoi phuc. Calib IMU / Set Zero chi dung khi xe da dung / nam nghi.
+    Che do dieu khien: <b>Cascade PID Tap-to-Step</b> (nhap tung buoc W/S/A/D). Nhan X/Space de huy buoc &amp; dung tai cho.
   </div>
 
   <div class="log-panel">
     <div class="log-hdr">
-      <span>LOG TELEMETRY 25Hz (FAIL-SAFE)</span>
+      <span>LOG TELEMETRY 25Hz (<span id="logCnt">0</span>)</span>
       <div class="log-btns">
         <button class="log-btn" id="btnLogPause" onclick="toggleLogPause()">Tam dung</button>
+        <button class="log-btn" onclick="downloadLog()">Tai .txt</button>
         <button class="log-btn" id="btnLogCopy" onclick="copyLog()">Copy</button>
         <button class="log-btn" onclick="clearLog()">Xoa</button>
       </div>
@@ -208,13 +237,34 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   let hbTimer = null;
   let robotReason = "--";
   let logPaused = false;
+  const MAX_LOG_LINES = 2500;
+  const DISPLAY_LOG_LINES = 100;
+  const LOG_RENDER_MS = 250;
+  const LOG_HEADER = "pitch,thRef,vCmd,cmd,state,vReal,zero,out,encL,encR,encSt,t_ms,seq,imuAge,loopUs,miss,sat";
   const logLines = [];
+  let logDirty = false;
+  let logRenderTimer = null;
 
-  function renderLogBox() {
+  function pad2(n) { return String(n).padStart(2, "0"); }
+
+  function flushLogRender() {
+    logRenderTimer = null;
+    if (!logDirty) return;
+    logDirty = false;
+    const cnt = document.getElementById("logCnt");
+    if (cnt) cnt.innerText = String(logLines.length);
     const box = document.getElementById("logBox");
     if (!box) return;
-    box.value = "pitch,thRef,vCmd,cmd,state,vReal,zero,out,encL,encR,encSt,t_ms,seq,imuAge,loopUs,miss,sat\n" + logLines.join("\n");
+    const start = Math.max(0, logLines.length - DISPLAY_LOG_LINES);
+    box.value = LOG_HEADER + "\n" + logLines.slice(start).join("\n");
     box.scrollTop = box.scrollHeight;
+  }
+
+  function scheduleLogRender() {
+    logDirty = true;
+    if (!logRenderTimer) {
+      logRenderTimer = setTimeout(flushLogRender, LOG_RENDER_MS);
+    }
   }
 
   function toggleLogPause() {
@@ -228,28 +278,67 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
   function clearLog() {
     logLines.length = 0;
-    renderLogBox();
+    logDirty = false;
+    if (logRenderTimer) { clearTimeout(logRenderTimer); logRenderTimer = null; }
+    const cnt = document.getElementById("logCnt");
+    if (cnt) cnt.innerText = "0";
+    const box = document.getElementById("logBox");
+    if (box) box.value = "";
+  }
+
+  function fallbackCopy(text) {
+    const tmp = document.createElement("textarea");
+    tmp.value = text;
+    tmp.style.position = "fixed";
+    tmp.style.opacity = "0";
+    document.body.appendChild(tmp);
+    tmp.focus();
+    tmp.select();
+    try { document.execCommand("copy"); } catch (_) {}
+    document.body.removeChild(tmp);
   }
 
   function copyLog() {
-    const box = document.getElementById("logBox");
     const btn = document.getElementById("btnLogCopy");
-    if (!box) return;
-    const text = box.value;
+    const fullText = LOG_HEADER + "\r\n" + logLines.join("\r\n");
     const markCopied = () => {
       if (!btn) return;
       btn.innerText = "Da copy";
       setTimeout(() => { btn.innerText = "Copy"; }, 1200);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(markCopied).catch(() => {
-        box.select();
-        try { document.execCommand("copy"); markCopied(); } catch (_) {}
+      navigator.clipboard.writeText(fullText).then(markCopied).catch(() => {
+        fallbackCopy(fullText);
+        markCopied();
       });
     } else {
-      box.select();
-      try { document.execCommand("copy"); markCopied(); } catch (_) {}
+      fallbackCopy(fullText);
+      markCopied();
     }
+  }
+
+  function downloadLog() {
+    const d = new Date();
+    const fname = "Motion_log_" + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "_" +
+                  pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds()) + ".txt";
+    const fullText = LOG_HEADER + "\r\n" + logLines.join("\r\n") + "\r\n";
+    const blob = new Blob([fullText], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function isRunningReason(r) {
+    return r === "BALANCE" || r.startsWith("BAL_") || r === "OK";
+  }
+
+  function isWarnReason(r) {
+    return r === "DISARMED" || r.startsWith("DISARM_") || r.startsWith("ARM_") || r === "CALIB";
   }
 
   function handleIncomingLine(text) {
@@ -282,14 +371,14 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
     if (!logPaused) {
       logLines.push(raw);
-      if (logLines.length > 75) logLines.shift();
-      renderLogBox();
+      if (logLines.length > MAX_LOG_LINES) logLines.shift();
+      scheduleLogRender();
     }
 
     robotReason = p[4];
     const sb = document.getElementById("stateBadge");
-    const isRun = (robotReason === "BALANCE" || robotReason === "OK");
-    const isWarn = (robotReason === "DISARMED" || robotReason.startsWith("ARM_") || robotReason === "CALIB");
+    const isRun = isRunningReason(robotReason);
+    const isWarn = isWarnReason(robotReason);
     sb.innerText = "TRANG THAI: " + robotReason;
     sb.className = isRun ? "badge ok" : (isWarn ? "badge warn" : "badge err");
 
@@ -383,12 +472,12 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   }
 
   function safeCalib() {
-    if (robotReason === "BALANCE" || robotReason === "OK") return;
+    if (isRunningReason(robotReason)) return;
     if (confirm("Dat xe nam yen / dung han truoc khi Calib IMU. Tiep tuc?")) sendCmd("i");
   }
 
   function safeZero() {
-    if (robotReason === "BALANCE" || robotReason === "OK") return;
+    if (isRunningReason(robotReason)) return;
     if (confirm("Giu xe o goc can bang tinh (<= 15 do) de luu Zero? Tiep tuc?")) sendCmd("z");
   }
 
@@ -512,7 +601,27 @@ static bool isValidCommandChar(char c) {
   }
 }
 
-// Goi lenh UART qua UART1 (dong thoi xuat ra ca GPIO18 va GPIO16 qua GPIO Matrix phan cung).
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+static void applyStatusLed(LedState st) {
+  switch (st) {
+    case LED_CMD_A:
+      rgbLedWrite(RGB_LED_PIN, 0, 24, 0);
+      break;
+    case LED_CMD_B:
+      rgbLedWrite(RGB_LED_PIN, 0, 16, 20);
+      break;
+    case LED_ESTOP:
+      rgbLedWrite(RGB_LED_PIN, 28, 0, 0);
+      break;
+    case LED_IDLE:
+    default:
+      rgbLedWrite(RGB_LED_PIN, 0, 0, 12);
+      break;
+  }
+}
+#endif
+
+// Goi lenh UART qua UART1 (tren C6 dong thoi xuat ra GPIO18 va GPIO16; tren S3 xuat ra GPIO7).
 // Ham nay phai duoc goi khi da giu stateMutex.
 static void sendStm32Byte(uint8_t b) {
   stm32Serial.write(b);
@@ -563,12 +672,23 @@ static void processCommandChar(char rawChar, int clientFd) {
       default:
         break;
     }
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    if (c == '!') {
+      ledState = LED_ESTOP;
+    } else if (c == 'v' || c == 'c' || c == 'x') {
+      ledState = LED_IDLE;
+    } else {
+      ledState = (ledState == LED_CMD_A) ? LED_CMD_B : LED_CMD_A;
+    }
+    ledDirty = true;
+#endif
+
     sendStm32Byte(static_cast<uint8_t>(c));
     xSemaphoreGive(stateMutex);
   }
 
-  // Dao trang thai LED_BUILTIN_C6 (GPIO15) moi khi nhan lenh hoac heartbeat 'k'
-  // de den nhay sang ro rang tren ca mach Active-LOW lan Active-HIGH.
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
   static bool ledToggle = false;
   if (c == 'v' || c == 'c' || c == 'x' || c == '!') {
     ledToggle = false;
@@ -577,6 +697,7 @@ static void processCommandChar(char rawChar, int clientFd) {
     ledToggle = !ledToggle;
     digitalWrite(LED_BUILTIN_C6, ledToggle ? LOW : HIGH);
   }
+#endif
 }
 
 // Broadcast latest STAT and DIAG lines strictly within the httpd task context.
@@ -594,11 +715,12 @@ static void wsBroadcastWork(void *arg) {
   char cmdSnap = 'X';
 
   if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-    if (hasRealStat) {
+    if (hasRealStat && statPending) {
       statLen = strnlen(latestStat, sizeof(latestStat) - 1);
       memcpy(statPayload, latestStat, statLen);
       statPayload[statLen] = '\0';
       sendStat = true;
+      statPending = false;
     }
     txSnap = txCmdCount;
     rxSnap = rxByteCount;
@@ -653,7 +775,9 @@ static void wsBroadcastWork(void *arg) {
   // PHAI dung httpd_ws_send_frame_async() thay vi httpd_ws_send_data() de tranh tu khoa (deadlock) task httpd!
   for (size_t i = 0; i < fds; ++i) {
     if (httpd_ws_get_fd_info(httpServer, clientFds[i]) == HTTPD_WS_CLIENT_WEBSOCKET) {
-      httpd_ws_send_frame_async(httpServer, clientFds[i], &wsPkt);
+      if (httpd_ws_send_frame_async(httpServer, clientFds[i], &wsPkt) != ESP_OK) {
+        httpd_sess_trigger_close(httpServer, clientFds[i]);
+      }
     }
   }
 }
@@ -764,8 +888,8 @@ static void startWebServer() {
   config.server_port = 80;
   config.max_open_sockets = 7;
   config.lru_purge_enable = true;
-  config.recv_wait_timeout = 5;
-  config.send_wait_timeout = 5;
+  config.recv_wait_timeout = 2;
+  config.send_wait_timeout = 1;
   config.close_fn = onSocketClose;
 
   if (httpd_start(&httpServer, &config) != ESP_OK) {
@@ -802,15 +926,20 @@ static void startWebServer() {
 // Arduino Entry Points
 // =========================================================================
 void setup() {
+  stateMutex = xSemaphoreCreateMutex();
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+  applyStatusLed(LED_IDLE);
+#else
   pinMode(LED_BUILTIN_C6, OUTPUT);
   digitalWrite(LED_BUILTIN_C6, HIGH);
+#endif
 
-  stateMutex = xSemaphoreCreateMutex();
-
-  // Chi khoi tao DUY NHAT 1 bo UART1 (stm32Serial) tren RX=17, TX=18 de tranh xung dot driver/ngat voi Serial0.
-  // Chuyen chan GPIO17 sang che do GPIO Matrix Input + Pullup va phan chieu tin hieu UART1_TX sang ca GPIO16 (TX) bang phan cung.
   esp_log_level_set("*", ESP_LOG_NONE);
+  stm32Serial.setRxBufferSize(2048);
   stm32Serial.begin(115200, SERIAL_8N1, RX_PIN, TX_PIN);
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+  gpio_pullup_en(static_cast<gpio_num_t>(RX_PIN));
+#else
   esp_rom_gpio_pad_select_gpio(RX_PIN);
   gpio_input_enable(static_cast<gpio_num_t>(RX_PIN));
   gpio_pullup_en(static_cast<gpio_num_t>(RX_PIN));
@@ -819,9 +948,16 @@ void setup() {
   esp_rom_gpio_pad_select_gpio(TX0_ALT_PIN);
   gpio_set_direction(static_cast<gpio_num_t>(TX0_ALT_PIN), GPIO_MODE_OUTPUT);
   esp_rom_gpio_connect_out_signal(TX0_ALT_PIN, UART_PERIPH_SIGNAL(1, SOC_UART_TX_PIN_IDX), false, false);
+#endif
 
   WiFi.mode(WIFI_AP);
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+  WiFi.setSleep(false);
+  WiFi.softAP(AP_SSID, AP_PASS, 6, 0, 4);
+  WiFi.setTxPower(WIFI_POWER_15dBm);
+#else
   WiFi.softAP(AP_SSID, AP_PASS);
+#endif
 
   startWebServer();
 }
@@ -868,6 +1004,7 @@ void loop() {
       strncpy(latestStat, completedStat, sizeof(latestStat) - 1);
       latestStat[sizeof(latestStat) - 1] = '\0';
       hasRealStat = true;
+      statPending = true;
     }
     if (!broadcastPending && httpServer != nullptr &&
         (statUpdated || diagPending || periodicDiagDue)) {
@@ -888,6 +1025,29 @@ void loop() {
   }
 
   // 2. Heartbeat watchdog: stop motion if hold commands stop refreshing within 450 ms
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+  // 3. Flush any pending status LED update outside stateMutex
+  LedState pendingLed = LED_IDLE;
+  bool updateLed = false;
+  if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+    if ((driveFB || driveTurn) && (now - lastHeartbeatMs > CMD_WATCHDOG_MS)) {
+      driveFB = false;
+      driveTurn = false;
+      sendStm32Byte('x');
+      ledState = LED_ESTOP;
+      ledDirty = true;
+    }
+    if (ledDirty) {
+      pendingLed = ledState;
+      ledDirty = false;
+      updateLed = true;
+    }
+    xSemaphoreGive(stateMutex);
+  }
+  if (updateLed) {
+    applyStatusLed(pendingLed);
+  }
+#else
   if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
     if ((driveFB || driveTurn) && (now - lastHeartbeatMs > CMD_WATCHDOG_MS)) {
       driveFB = false;
@@ -897,6 +1057,7 @@ void loop() {
     }
     xSemaphoreGive(stateMutex);
   }
+#endif
 
   delay(2);
 }

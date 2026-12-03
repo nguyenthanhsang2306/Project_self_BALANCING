@@ -162,11 +162,21 @@ void BalanceController_ProcessCommandChar(BalanceController_t *c, char cmd) {
         return;
     } else if (cmd == 'x' || cmd == 'X' || cmd == ' ') {
         if (c->armed && !c->fault_latched) {
-            /* Hủy ngay phần bước còn lại và khóa giữ tại vị trí hiện tại */
-            c->x_target = c->x;
-            c->x_ref = c->x;
+            /* Phanh mượt hình thang khi bấm X: không cắt giật x_ref/v_ref ngược quán tính */
+            if (fabsf(c->v_ref) > 0.015f) {
+                float stop_dist = (c->v_ref * fabsf(c->v_ref)) / (2.0f * MOTION_STEP_DECEL_MPS2);
+                c->x_target = clampf(c->x_ref + stop_dist,
+                                     c->x - MOTION_STEP_MAX_LEAD_M,
+                                     c->x + MOTION_STEP_MAX_LEAD_M);
+            } else if (fabsf(c->v) <= MOTION_BRAKE_VEL_MPS) {
+                c->x_target = c->x;
+                c->x_ref = c->x;
+                c->v_ref = 0.0f;
+            } else {
+                c->x_target = c->x_ref;
+                c->v_ref = 0.0f;
+            }
             c->v_cmd = 0.0f;
-            c->v_ref = 0.0f;
             c->yaw_step_rem_deg = 0.0f;
             c->yaw_heading_err = 0.0f;
             c->cmd_turn_pwm = 0.0f;
@@ -295,24 +305,19 @@ bool BalanceController_Arm(BalanceController_t *c) {
         c->reason = "ARM_TILT";
         return false;
     }
-    /* Không từ chối ARM vì tay đang lắc/giữ xe: vào ARM_WAIT (PWM = 0),
-     * chỉ cấp lực khi xe được dựng gần ZERO và đứng yên đủ 100 ms. */
-
+    /* Vào thẳng BALANCE cấp 100% lực ngay chu kỳ đầu tiên (không chờ ARM_WAIT) */
     c->encoder_enabled = (DEFAULT_ENC_ENABLE != 0 && c->motor->enc_ready);
     PID_Reset(&c->pid_angle);
     reset_position(c);
     clear_motion(c);
     c->sat_flags = 0U;
     c->output = 0.0f;
-    c->arm_waiting = true;
+    c->arm_waiting = false;
     c->engage_ticks = 0U;
-    c->softstart_ticks = 0U;
-    c->stall_grace = 0U;
+    c->softstart_ticks = SOFTSTART_TICKS;
+    c->stall_grace = MOTOR_STALL_GRACE_TICKS;
     c->armed = Motor_Enable(c->motor);
-    if (c->armed) {
-        (void)Motor_SetSpeed(c->motor, 0, 0);
-    }
-    c->reason = c->armed ? "ARM_WAIT" : "PWM_ERROR";
+    c->reason = c->armed ? "BALANCE" : "PWM_ERROR";
     return c->armed;
 }
 
@@ -441,10 +446,37 @@ static bool position_and_motion_loop(BalanceController_t *c, float dtp) {
 
     float prev_xr = c->x_ref;
     float ramp_v = (c->step_ramp_mps > 0.05f) ? c->step_ramp_mps : MOTION_STEP_RAMP_MED_MPS;
-    float dx_max = ramp_v * dtp;
-    c->x_ref += clampf(c->x_target - c->x_ref, -dx_max, dx_max);
-    c->x_ref = clampf(c->x_ref, c->x - MOTION_TRACK_ERR_MAX, c->x + MOTION_TRACK_ERR_MAX);
-    c->v_ref = (c->x_ref - prev_xr) / dtp;
+    float dist = c->x_target - c->x_ref;
+    float abs_dist = fabsf(dist);
+    float dv_dec_tick = MOTION_STEP_DECEL_MPS2 * dtp;
+
+    if (abs_dist <= 0.002f && fabsf(c->v_ref) <= dv_dec_tick) {
+        c->x_ref = c->x_target;
+        c->v_ref = 0.0f;
+    } else {
+        float v_cap = sqrtf(2.0f * MOTION_STEP_DECEL_MPS2 * abs_dist);
+        float v_step_cap = abs_dist / dtp;
+        if (v_cap > ramp_v) v_cap = ramp_v;
+        if (v_cap > v_step_cap) v_cap = v_step_cap;
+        float v_des = (dist >= 0.0f) ? v_cap : -v_cap;
+
+        bool accelerating = (fabsf(v_des) > fabsf(c->v_ref)) && ((v_des * c->v_ref) >= 0.0f);
+        float a_lim = accelerating ? MOTION_STEP_ACCEL_MPS2 : MOTION_STEP_DECEL_MPS2;
+        float dv_max = a_lim * dtp;
+        c->v_ref += clampf(v_des - c->v_ref, -dv_max, dv_max);
+
+        float next_xr = c->x_ref + c->v_ref * dtp;
+        if (((c->x_target - c->x_ref) * (c->x_target - next_xr) < 0.0f) &&
+            (fabsf(c->v_ref) <= dv_dec_tick * 1.5f)) {
+            next_xr = c->x_target;
+            c->v_ref = 0.0f;
+        }
+        float clamped_xr = clampf(next_xr, c->x - MOTION_TRACK_ERR_MAX, c->x + MOTION_TRACK_ERR_MAX);
+        c->x_ref = clamped_xr;
+        if (fabsf(clamped_xr - next_xr) > 1e-6f) {
+            c->v_ref = (c->x_ref - prev_xr) / dtp;
+        }
+    }
     c->v_cmd = c->v_ref;
     bool step_moving = (fabsf(c->x_target - c->x_ref) > 0.004f) || (fabsf(c->v_ref) > 0.005f);
     c->was_moving = step_moving;
@@ -459,10 +491,19 @@ static bool position_and_motion_loop(BalanceController_t *c, float dtp) {
         }
     }
 
-    /* PID giữ vị trí khối tâm bám x_ref (đóng băng Ki_pos khi |tilt| > POS_I_FREEZE_TILT_DEG) */
-    float tlim = (step_moving || c->brake_ticks > 0U) ? MOTION_STEP_TILT_MAX_DEG : MAX_TARGET_ANGLE_DEG;
-    c->pid_pos.out_min = -tlim;
-    c->pid_pos.out_max = tlim;
+    /* PID giữ vị trí khối tâm bám x_ref (đóng băng Ki_pos khi |tilt| > POS_I_FREEZE_TILT_DEG).
+     * Kẹp biên ±MOTION_STEP_TILT_MAX_DEG đối xứng quanh góc bù tĩnh i_bias để không bị kẹt biên
+     * mất phanh khi sàn nghiêng hoặc lệch nhẹ ZERO, và không nhảy bậc thRef khi hết brake_ticks. */
+    float th_min = -MAX_TARGET_ANGLE_DEG;
+    float th_max = MAX_TARGET_ANGLE_DEG;
+    if (step_moving || c->brake_ticks > 0U) {
+        float i_bias = clampf(c->pid_pos.Ki * c->pid_pos.integral,
+                              -MAX_TARGET_ANGLE_DEG, MAX_TARGET_ANGLE_DEG);
+        th_min = clampf(i_bias - MOTION_STEP_TILT_MAX_DEG, -MAX_TARGET_ANGLE_DEG, MAX_TARGET_ANGLE_DEG);
+        th_max = clampf(i_bias + MOTION_STEP_TILT_MAX_DEG, -MAX_TARGET_ANGLE_DEG, MAX_TARGET_ANGLE_DEG);
+    }
+    c->pid_pos.out_min = th_min;
+    c->pid_pos.out_max = th_max;
     PID_SetTarget(&c->pid_pos, c->x_ref);
     float saved_pos_int = c->pid_pos.integral;
     float v_deriv = MOTION_STEP_VFF_RATIO * c->v_ref - c->v;
@@ -470,10 +511,10 @@ static bool position_and_motion_loop(BalanceController_t *c, float dtp) {
     if (fabsf(tilt_deg) > POS_I_FREEZE_TILT_DEG) {
         c->pid_pos.integral = saved_pos_int;
         th = clampf(c->pid_pos.Kp * (c->x_ref - c->x) + c->pid_pos.Ki * c->pid_pos.integral +
-                    c->pid_pos.Kd * v_deriv, -tlim, tlim);
+                    c->pid_pos.Kd * v_deriv, th_min, th_max);
     }
-    c->theta_ref = clampf(th, -tlim, tlim);
-    if (fabsf(th) >= (tlim - 1e-4f)) {
+    c->theta_ref = clampf(th, th_min, th_max);
+    if (th <= (th_min + 1e-4f) || th >= (th_max - 1e-4f)) {
         c->sat_flags |= CTRL_SAT_THETA_REF;
     }
     return true;
@@ -606,7 +647,8 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
     } else {
         c->output = raw_pid;
     }
-    /* Khởi động mềm 0.3 s sau khi bắt cân bằng: giới hạn PWM tăng dần 50% -> 100% */
+#if SOFTSTART_TICKS > 0U
+    /* Khởi động mềm sau khi bắt cân bằng: giới hạn PWM tăng dần */
     if (c->softstart_ticks < SOFTSTART_TICKS) {
         float s = SOFTSTART_MIN_SCALE +
                   (1.0f - SOFTSTART_MIN_SCALE) * ((float)c->softstart_ticks / (float)SOFTSTART_TICKS);
@@ -614,6 +656,7 @@ bool BalanceController_Update(BalanceController_t *c, float dt) {
         c->output = clampf(c->output, -lim, lim);
         c->softstart_ticks++;
     }
+#endif
     /* Bù Back-EMF theo vận tốc bánh thực đã lọc + vùng chết 3 cm/s:
      * - Đứng yên (|v_wheel| <= 3 cm/s) -> 0 tuyệt đối (không gây rung nền).
      * - Bắt đầu bấm W/S (v_wheel = 0) -> 0 (không đánh nhau với lực nghiêng mũi -> hết delay).

@@ -112,22 +112,24 @@ bool Motor_Enable(Motor_System_t *s) {
     return true;
 }
 
-static int32_t deadband_signed(int16_t value,int16_t limit,int16_t deadband) {
+static int32_t deadband_signed(int32_t value,int16_t limit,int16_t deadband) {
     if(!value || (deadband>0 && value>=-2 && value<=2)) return 0;
-    int32_t magnitude=value<0?-(int32_t)value:value;
+    int32_t magnitude=value<0?-value:value;
     /* Bù vùng chết mềm tuyến tính quanh điểm 0 (|value| < MOTOR_DEADBAND_RAMP):
      * - Hạ độ dốc quanh 0 để nhiễu gyro không đập qua lại độ rơ hộp số GA12-N20.
      * - Không tạo vùng chết phẳng (luôn có mô-men tỷ lệ ngay từ |value| >= 1).
      * - Từ |value| >= MOTOR_DEADBAND_RAMP, cấp đủ 100% deadband để thắng ma sát tĩnh. */
     const int32_t ramp = (MOTOR_DEADBAND_RAMP > 0) ? MOTOR_DEADBAND_RAMP : 1;
-    int32_t db = (magnitude < ramp) ? ((deadband * magnitude) / ramp) : deadband;
+    int32_t db = (magnitude < ramp) ? (((int32_t)deadband * magnitude) / ramp) : (int32_t)deadband;
     magnitude += db;
     if(magnitude>limit) magnitude=limit;
     return value<0?-magnitude:magnitude;
 }
 
+/* Cộng value + ff_pwm trước khi bù vùng chết để khi xe đang chạy (PID cắt ngang 0)
+ * không bị bước nhảy ±deadband gây giật thân/gật gù. */
 static int16_t output_with_ff(int16_t value,int16_t ff_pwm,int16_t limit,int16_t deadband,int8_t sign) {
-    int32_t total = deadband_signed(value, limit, deadband) + (int32_t)ff_pwm;
+    int32_t total = deadband_signed((int32_t)value + (int32_t)ff_pwm, limit, deadband);
     if(total > limit) total = limit;
     else if(total < -limit) total = -limit;
     return (int16_t)(total * sign);
