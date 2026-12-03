@@ -55,7 +55,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>WiFi PID Panel · STM32 + ESP32-C6</title>
+<title>WiFi Balance Panel · PPO v3 & PID</title>
 <style>
   * { box-sizing:border-box; }
   body {
@@ -103,6 +103,8 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   .btn.amber { background:#b45309; border-color:#f59e0b; }
   .btn.red { background:#b91c1c; border-color:#ef4444; }
   .btn.sm { flex:0 0 auto; padding:7px 9px; font-size:11px; min-width:44px; }
+  .btn.mode-btn { flex:1; min-width:72px; padding:7px 4px; font-size:11px; }
+  .btn.mode-btn.active { background:#0284c7; border-color:#38bdf8; box-shadow:0 0 0 1px #7dd3fc; }
   .field-row { display:flex; gap:5px; align-items:center; margin-bottom:7px; flex-wrap:wrap; }
   .field-row label { font-size:12px; font-weight:700; color:#cbd5e1; min-width:52px; }
   input[type="text"], input[type="number"] {
@@ -119,7 +121,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 </head>
 <body>
 <div class="wrap">
-  <h2>WiFi PID Panel · STM32 + ESP32-C6</h2>
+  <h2>WiFi Balance Panel · PPO v3 &amp; PID</h2>
 
   <div class="sticky-top">
     <button class="btn-stop-big" onclick="sendStop()">DỪNG KHẨN CẤP (X / ESC)</button>
@@ -132,6 +134,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
     <div class="badges">
       <span id="wsBadge" class="badge warn">WS: Đang kết nối...</span>
       <span id="modeBadge" class="badge">MODE: --</span>
+      <span id="ctrlBadge" class="badge">CTRL: --</span>
       <span id="imuBadge" class="badge">IMU: --</span>
       <span id="reasonBadge" class="badge">REASON: --</span>
     </div>
@@ -153,16 +156,22 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="card">
-    <h3>Preset nhanh</h3>
+    <h3>Preset nhanh &amp; Chế độ điều khiển</h3>
     <div class="row">
-      <button class="btn green" onclick="applyPpoStd()">1. PPO v3 Chuẩn (Khuyên dùng)</button>
+      <button class="btn green" onclick="applyPpoStd()">1. PPO v3 Chuẩn</button>
       <button class="btn blue" onclick="applyPpoSoft()">2. PPO v3 Dịu (BOOST 0.85)</button>
-      <button class="btn purple" onclick="applyPidLegacy()">3. PID Chuẩn cũ (MODE 0)</button>
+      <button class="btn purple" onclick="applyPidLegacy()">3. PID Chuẩn (MODE 0)</button>
+    </div>
+    <div class="row" style="margin-bottom:4px;">
+      <button class="btn mode-btn" id="mBtn0" onclick="sendCmd('MODE 0')">MODE 0: PID</button>
+      <button class="btn mode-btn" id="mBtn1" onclick="sendCmd('MODE 1')">MODE 1: ADRC</button>
+      <button class="btn mode-btn" id="mBtn2" onclick="sendCmd('MODE 2')">MODE 2: HYBRID</button>
+      <button class="btn mode-btn" id="mBtn3" onclick="sendCmd('MODE 3')">MODE 3: PPO</button>
     </div>
     <p class="hint">
-      • <b>PPO v3 Chuẩn</b>: MODE=3, ENC=1, DEAD=85, RAMP=90, BOOST=1.00, LPF=0.70, ZERO=5.15.<br>
-      • <b>PPO v3 Dịu</b>: MODE=3, ENC=1, DEAD=85, RAMP=90, BOOST=0.85, LPF=0.70 (giảm giật nếu xe quá nhạy).<br>
-      • <b>PID Chuẩn cũ</b>: MODE=0, ENC=1, DEAD=85, RAMP=90 (chế độ PID dự phòng).
+      • <b>PPO v3 Chuẩn</b>: MODE=3, ENC=1, DEAD=85, RAMP=90, BOOST=1.00, LPF=0.70.<br>
+      • <b>PPO v3 Dịu</b>: giảm BOOST xuống 0.85 nếu xe giật.<br>
+      • <b>PID Chuẩn (MODE 0)</b>: dùng bộ <b>PID góc</b> &amp; <b>PPID</b> bên dưới.
     </p>
   </div>
 
@@ -180,29 +189,13 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
     </div>
 
     <div class="field-row">
-      <label>PID góc</label>
-      <input id="fKp" type="number" step="1" value="115" title="Kp">
-      <input id="fKi" type="number" step="0.1" value="0" title="Ki">
-      <input id="fKd" type="number" step="0.1" value="6.0" title="Kd">
-      <button class="btn sm blue" onclick="sendPid()">Gửi PID</button>
-    </div>
-
-    <div class="field-row">
-      <label>PPID</label>
-      <input id="fPKp" type="number" step="0.5" value="14.0" title="Kp_pos">
-      <input id="fPKi" type="number" step="0.1" value="0.5" title="Ki_pos">
-      <input id="fPKd" type="number" step="0.5" value="30.0" title="Kd_pos">
-      <button class="btn sm blue" onclick="sendPPid()">Gửi PPID</button>
-    </div>
-
-    <div class="field-row">
-      <label>Vị trí</label>
-      <button class="btn sm red" onclick="sendCmd('ENC 0')">Tắt ENC 0</button>
-      <button class="btn sm green" onclick="sendCmd('ENC 1')">Bật ENC 1</button>
-      <label style="min-width:auto;margin-left:6px;">YPID</label>
-      <input id="fYKp" type="number" step="0.05" value="0.25" style="max-width:64px;">
-      <input id="fYKd" type="number" step="0.05" value="0.70" style="max-width:64px;">
-      <button class="btn sm blue" onclick="sendYPid()">Gửi</button>
+      <label title="Có tác dụng khi chạy MODE 3">PPO v3</label>
+      <label style="min-width:auto;">BOOST</label>
+      <input id="fBoost" type="number" step="0.05" value="1.00" title="0.50..1.50 (MODE 3)">
+      <button class="btn sm blue" onclick="sendCmd('BOOST '+val('fBoost'))">Gửi</button>
+      <label style="min-width:auto;margin-left:4px;">LPF</label>
+      <input id="fLpf" type="number" step="0.05" value="0.70" title="0.10..1.00 (MODE 3)">
+      <button class="btn sm blue" onclick="sendCmd('LPF '+val('fLpf'))">Gửi</button>
     </div>
 
     <div class="field-row">
@@ -215,35 +208,32 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
     </div>
 
     <div class="field-row">
-      <label>PPO v3</label>
-      <label style="min-width:auto;">BOOST</label>
-      <input id="fBoost" type="number" step="0.05" value="1.00" title="0.50..1.50">
-      <button class="btn sm blue" onclick="sendCmd('BOOST '+val('fBoost'))">Gửi</button>
-      <label style="min-width:auto;margin-left:4px;">LPF</label>
-      <input id="fLpf" type="number" step="0.05" value="0.70" title="0.10..1.00">
-      <button class="btn sm blue" onclick="sendCmd('LPF '+val('fLpf'))">Gửi</button>
+      <label>Vị trí</label>
+      <button class="btn sm red" onclick="sendCmd('ENC 0')">Tắt ENC 0</button>
+      <button class="btn sm green" onclick="sendCmd('ENC 1')">Bật ENC 1</button>
     </div>
 
     <div class="field-row">
-      <label>KP2</label>
-      <input id="fKp2Thr" type="number" step="0.5" value="2.0" title="Ngưỡng (°), 0=tắt">
-      <input id="fKp2Mult" type="number" step="0.2" value="2.0" title="Hệ số nhân (1..4)">
-      <button class="btn sm blue" onclick="sendKp2()">Gửi KP2</button>
-      <button class="btn sm" onclick="sendCmd('KP2 0')">Tắt</button>
+      <label title="Chỉnh khi chạy MODE 0">PID góc</label>
+      <input id="fKp" type="number" step="1" value="115" title="Kp (MODE 0)">
+      <input id="fKi" type="number" step="0.1" value="0" title="Ki (MODE 0)">
+      <input id="fKd" type="number" step="0.1" value="6.0" title="Kd (MODE 0)">
+      <button class="btn sm blue" onclick="sendPid()">Gửi PID</button>
     </div>
 
     <div class="field-row">
-      <label>TLIM (°)</label>
-      <input id="fTlim0" type="number" step="0.5" value="5.0" title="Trần đứng yên (0.5..10)">
-      <input id="fTlim15" type="number" step="0.5" value="5.0" title="Trần ở 15cm/s (0.5..d0)">
-      <button class="btn sm blue" onclick="sendTlim()">Gửi TLIM</button>
+      <label title="Chỉnh khi chạy MODE 0">PPID</label>
+      <input id="fPKp" type="number" step="0.5" value="14.0" title="Kp_pos (MODE 0)">
+      <input id="fPKi" type="number" step="0.1" value="0.5" title="Ki_pos (MODE 0)">
+      <input id="fPKd" type="number" step="0.5" value="30.0" title="Kd_pos (MODE 0)">
+      <button class="btn sm blue" onclick="sendPPid()">Gửi PPID</button>
     </div>
 
     <div class="field-row">
-      <label>BEMF</label>
-      <input id="fBemf" type="number" step="1" value="0" title="Bù Back-EMF 0..30 PWM/(cm/s)">
-      <button class="btn sm blue" onclick="sendBemf()">Gửi BEMF</button>
-      <button class="btn sm" onclick="sendCmd('BEMF 0')">Tắt</button>
+      <label>Capture</label>
+      <button class="btn sm blue" onclick="sendCmd('CAP')">CAP (200Hz)</button>
+      <button class="btn sm purple" onclick="sendCmd('DUMP')">DUMP</button>
+      <button class="btn sm red" onclick="sendCmd('DISARM')">DISARM</button>
     </div>
 
     <div class="field-row">
@@ -256,7 +246,7 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
     <div class="field-row" style="margin-bottom:0;">
       <label>Lệnh</label>
-      <input id="fRaw" type="text" placeholder="VD: STATUS, DIAG, LIMIT 999">
+      <input id="fRaw" type="text" placeholder="VD: STATUS, HELP, MODE 3, PPO, ZERO 5.15">
       <button class="btn sm blue" onclick="sendRaw()">Gửi</button>
       <button class="btn sm" onclick="sendCmd('STATUS')">STATUS</button>
     </div>
@@ -297,6 +287,24 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
     return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
   }
   function val(id) { return (document.getElementById(id).value || "").trim().replace(",", "."); }
+
+  const CTRL_MODE_NAMES = [
+    "CTRL: PID (M0)",
+    "CTRL: ADRC (M1)",
+    "CTRL: HYBRID (M2)",
+    "CTRL: PPO (M3)"
+  ];
+  function updateCtrlModeUI(m) {
+    const idx = parseInt(m, 10);
+    if (isNaN(idx) || idx < 0 || idx > 3) return;
+    const cb = document.getElementById("ctrlBadge");
+    cb.innerText = CTRL_MODE_NAMES[idx];
+    cb.className = "badge " + (idx === 3 ? "ok" : "warn");
+    for (let i = 0; i <= 3; i++) {
+      const btn = document.getElementById("mBtn" + i);
+      if (btn) btn.classList.toggle("active", i === idx);
+    }
+  }
 
   function flushLogRender() {
     logRenderTimer = null;
@@ -399,35 +407,16 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
           document.getElementById("fPKd").value = parseFloat(p[2]);
         }
       }
-      if (f.YPID) {
-        const p = f.YPID.split(",");
-        if (p.length === 2) {
-          document.getElementById("fYKp").value = parseFloat(p[0]);
-          document.getElementById("fYKd").value = parseFloat(p[1]);
-        }
-      }
       if (f.ZERO !== undefined) document.getElementById("fZero").value = parseFloat(f.ZERO);
       if (f.DEAD !== undefined) document.getElementById("fDead").value = parseInt(f.DEAD, 10);
       if (f.RAMP !== undefined) document.getElementById("fRamp").value = parseInt(f.RAMP, 10);
     } else if (line.startsWith("CTRL ")) {
       const f = parseFields(line);
-      if (f.KP2) {
-        const p = f.KP2.split(",");
-        if (p.length === 2) {
-          document.getElementById("fKp2Thr").value = parseFloat(p[0]);
-          document.getElementById("fKp2Mult").value = parseFloat(p[1]);
-        }
-      }
-      if (f.TLIM) {
-        const p = f.TLIM.split(",");
-        if (p.length === 2) {
-          document.getElementById("fTlim0").value = parseFloat(p[0]);
-          document.getElementById("fTlim15").value = parseFloat(p[1]);
-        }
-      }
-      if (f.BEMF !== undefined) document.getElementById("fBemf").value = parseFloat(f.BEMF);
+      if (f.MODE !== undefined) updateCtrlModeUI(f.MODE);
       if (f.BOOST !== undefined) document.getElementById("fBoost").value = parseFloat(f.BOOST);
       if (f.LPF !== undefined) document.getElementById("fLpf").value = parseFloat(f.LPF);
+    } else if (line.startsWith("[MODE] ctrl_mode=")) {
+      updateCtrlModeUI(line.substring("[MODE] ctrl_mode=".length));
     }
   }
 
@@ -453,14 +442,6 @@ static const char HTML_PAGE[] PROGMEM = R"rawliteral(
   }
   function sendPid() { sendCmd("PID " + val("fKp") + " " + val("fKi") + " " + val("fKd")); }
   function sendPPid() { sendCmd("PPID " + val("fPKp") + " " + val("fPKi") + " " + val("fPKd")); }
-  function sendYPid() { sendCmd("YPID " + val("fYKp") + " " + val("fYKd")); }
-  function sendKp2() {
-    const thr = parseFloat(val("fKp2Thr"));
-    if (thr === 0) sendCmd("KP2 0");
-    else sendCmd("KP2 " + val("fKp2Thr") + " " + val("fKp2Mult"));
-  }
-  function sendTlim() { sendCmd("TLIM " + val("fTlim0") + " " + val("fTlim15")); }
-  function sendBemf() { sendCmd("BEMF " + val("fBemf")); }
   function sendRaw() {
     const el = document.getElementById("fRaw");
     const c = el.value.trim();
